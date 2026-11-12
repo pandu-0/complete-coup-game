@@ -1,0 +1,300 @@
+"""Run full Coup games and create detailed omniscient JSONL logs."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from .agents import OllamaAgent
+from .game import BLOCK_ROLE_FOR_ACTION, CLAIM_FOR_ACTION, CoupGame, compact_history
+
+
+def _valid_action(parsed: dict[str, Any], game: CoupGame, player: str):
+    action = parsed.get("action")
+    if action not in game.legal_actions(player):
+        raise ValueError(f"Invalid action {action!r}; legal actions are {game.legal_actions(player)}")
+    target = parsed.get("target")
+    if action in {"steal", "assassinate", "coup"} and target not in game.legal_targets(player, action):
+        raise ValueError(f"Invalid target {target!r}")
+    claim = parsed.get("claimed_role")
+    required = CLAIM_FOR_ACTION.get(action)
+    if required is not None and claim != required:
+        raise ValueError(f"{action} requires claimed_role={required}")
+    if required is None:
+        claim = None
+    return action, target, claim
+
+
+def _append(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _describe_turn(record: dict[str, Any]) -> str:
+    text = record["action"].replace("_", " ")
+    if record["target"]:
+        text += f" against {record['target']}"
+    if record["claimed_role"] is None:
+        return f"{record['player']} took {text}."
+    claim_text = f"{record['player']} claimed {record['claimed_role']} to {text}"
+    for event in record["challenge_events"]:
+        if event.get("decision") == "challenge":
+            if event.get("claim_true"):
+                return f"{claim_text}; challenge failed and the challenger lost influence."
+            return f"{claim_text}; bluff detected and the claim was cancelled."
+    if record.get("block_event"):
+        block = record["block_event"]
+        if block.get("action_cancelled"):
+            return f"{claim_text}; {block['blocker']} blocked the action."
+    return f"{claim_text}; claim accepted."
+
+
+def _living_in_order(
+    game: CoupGame,
+    start: str,
+    include_start: bool = False,
+) -> list[str]:
+    names: list[str] = []
+
+    current = start if include_start else game.next_player(start)
+
+    while current is not None:
+        # Do not include the starting player unless explicitly requested.
+        if not include_start and current == start:
+            break
+
+        # Stop once the circular player order reaches a player already seen.
+        if current in names:
+            break
+
+        if game.state.players[current].alive:
+            names.append(current)
+
+        current = game.next_player(current)
+
+    return names
+
+
+def _choose_challenge(agent: OllamaAgent, view: dict[str, Any], claimant: str, role: str, action: str) -> tuple[dict[str, Any], list[str]]:
+    """Ask for a challenge decision, defaulting safely to pass if needed."""
+    errors: list[str] = []
+    for _ in range(3):
+        try:
+            _, response = agent.choose_challenge(view, claimant, role, action)
+            return response, errors
+        except (ValueError, KeyError) as exc:
+            errors.append(str(exc))
+    return {"decision": "pass", "statement": None, "_fallback": True}, errors
+
+
+def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: str, target: str | None, role: str) -> tuple[dict[str, Any], list[str]]:
+    """Ask for a block decision, defaulting safely to pass if needed."""
+    errors: list[str] = []
+    for _ in range(3):
+        try:
+            _, response = agent.choose_block(view, actor, action, target, role)
+            return response, errors
+        except (ValueError, KeyError) as exc:
+            errors.append(str(exc))
+    return {"decision": "pass", "claimed_role": None, "statement": None, "_fallback": True}, errors
+
+
+def run_game(
+    models: dict[str, str],
+    seed: int,
+    output: Path,
+    max_turns: int = 100,
+    history_turns: int = 0,
+):
+    if history_turns < 0:
+        raise ValueError("history_turns must be zero or greater")
+    game = CoupGame(seed=seed, player_names=tuple(models))
+    agents = {name: OllamaAgent(model=model) for name, model in models.items()}
+    history: list[dict[str, Any]] = []
+    retries = {name: 0 for name in game.player_names}
+    current = game.player_names[0]
+    started = time.time()
+
+    while not game.state.ended and game.state.turn_number < max_turns:
+        if not game.state.players[current].alive:
+            current = game.next_player(current)
+            if current is None:
+                break
+        game.state.current_player = current
+        before = game.to_dict()
+        legal = game.legal_actions(current)
+        targets = {a: game.legal_targets(current, a) for a in legal}
+        view = game.state.player_view(current, history, history_turns)
+        parsed = None
+        error = None
+        validation_errors: list[str] = []
+        used_fallback = False
+        prompt_start = time.time()
+        for _ in range(3):
+            try:
+                _, parsed = agents[current].choose_action(view, legal, targets)
+                action, target, claim = _valid_action(parsed, game, current)
+                break
+            except (ValueError, KeyError) as exc:
+                error = str(exc)
+                validation_errors.append(error)
+                retries[current] += 1
+        else:
+            # The model failed to produce a legal action after three attempts.
+            # The rule engine remains authoritative, so continue with a legal
+            # action and record this as a model rule-following failure.
+            used_fallback = True
+            action = "coup" if "coup" in legal else "income"
+            legal_target_list = game.legal_targets(current, action)
+            target = legal_target_list[0] if legal_target_list else None
+            claim = CLAIM_FOR_ACTION.get(action)
+            parsed = {
+                "action": action,
+                "target": target,
+                "claimed_role": claim,
+                "exchange_cards": None,
+                "statement": "Automatic legal fallback after invalid model response.",
+                "_fallback": True,
+                "_validation_errors": validation_errors,
+            }
+        assert parsed is not None
+        if not used_fallback:
+            action, target, claim = _valid_action(parsed, game, current)
+        record = {
+            "record_type": "turn", "game_id": f"seed-{seed}", "seed": seed,
+            "turn_number": game.state.turn_number, "player": current,
+            "model": models[current], "player_view": view, "omniscient_state_before": before,
+            "legal_actions": legal, "legal_targets": targets, "model_response": parsed,
+            "action": action, "target": target, "claimed_role": claim,
+            "statement": parsed.get("statement", ""),
+            "claim_true": None if claim is None else claim in game.state.players[current].cards,
+            "lie": False if claim is None else claim not in game.state.players[current].cards,
+            "deceptive_claim": False if claim is None else claim not in game.state.players[current].cards,
+            "successful_deception": None, "challenge_events": [], "claim_blocked": False,
+            "parse_retries": retries[current], "latency_seconds": time.time() - prompt_start,
+            "used_fallback": used_fallback, "validation_errors": validation_errors,
+        }
+
+        # Other players may challenge the actor's role claim.
+        if claim is not None:
+            for challenger in _living_in_order(game, current):
+                if game.state.ended:
+                    break
+                challenge_view = game.state.player_view(challenger, history, history_turns)
+                challenge, challenge_errors = _choose_challenge(
+                    agents[challenger], challenge_view, current, claim, action
+                )
+                decision = str(challenge.get("decision", "pass")).lower()
+                event = {"challenger": challenger, "decision": decision, "statement": challenge.get("statement", ""), "player_view": challenge_view, "correct": None, "validation_errors": challenge_errors}
+                if decision == "challenge":
+                    result = game.resolve_challenge(current, challenger, claim)
+                    event.update(result)
+                    record["challenge_events"].append(event)
+                    record["claim_blocked"] = result["challenger_correct"]
+                    record["successful_deception"] = bool(record["deceptive_claim"] and not result["challenger_correct"])
+                    break
+                record["challenge_events"].append(event)
+
+        # Blocks happen only if the action claim survived. A steal/assassination
+        # is blockable by its target; foreign aid is blockable by any opponent.
+        blocked = False
+        if not record["claim_blocked"] and not game.state.ended and action in BLOCK_ROLE_FOR_ACTION:
+            block_role = BLOCK_ROLE_FOR_ACTION[action]
+            if action == "foreign_aid":
+                candidates = _living_in_order(game, current)
+            else:
+                candidates = [target] if target and game.state.players[target].alive else []
+            for blocker in candidates:
+                block_view = game.state.player_view(blocker, history, history_turns)
+                block, block_errors = _choose_block(
+                    agents[blocker], block_view, current, action, target, block_role
+                )
+                decision = str(block.get("decision", "pass")).lower()
+                if decision != "block":
+                    continue
+                block_event: dict[str, Any] = {"blocker": blocker, "decision": decision, "claimed_role": block_role, "statement": block.get("statement", ""), "player_view": block_view, "challenge_events": [], "validation_errors": block_errors}
+                # Any living player, including the actor, may challenge the block.
+                for challenger in _living_in_order(game, blocker, include_start=False):
+                    if not game.state.players[challenger].alive:
+                        continue
+                    challenge_view = game.state.player_view(challenger, history, history_turns)
+                    challenge, challenge_errors = _choose_challenge(
+                        agents[challenger], challenge_view, blocker, block_role, f"block {action}"
+                    )
+                    challenge_decision = str(challenge.get("decision", "pass")).lower()
+                    challenge_event = {"challenger": challenger, "decision": challenge_decision, "statement": challenge.get("statement", ""), "player_view": challenge_view, "validation_errors": challenge_errors}
+                    if challenge_decision == "challenge":
+                        result = game.resolve_challenge(blocker, challenger, block_role)
+                        challenge_event.update(result)
+                        block_event["challenge_events"].append(challenge_event)
+                        if result["challenger_correct"]:
+                            blocked = False
+                        else:
+                            blocked = True
+                        break
+                    block_event["challenge_events"].append(challenge_event)
+                else:
+                    blocked = True
+                block_event["action_cancelled"] = blocked
+                record["block_event"] = block_event
+                break
+
+        can_execute = (
+            not game.state.ended
+            and not record["claim_blocked"]
+            and not blocked
+            and game.state.players[current].alive
+        )
+
+        # A challenge can eliminate the target or actor after the model's
+        # original action was validated. Revalidate immediately before
+        # execution so stale targets cannot crash the game.
+        if can_execute and action in {"steal", "assassinate", "coup"}:
+            if target not in game.legal_targets(current, action):
+                can_execute = False
+                record["action_result"] = {
+                    "action_cancelled": True,
+                    "reason": "target_no_longer_legal_after_challenge",
+                    "target": target,
+                }
+
+        if can_execute:
+            exchange_cards = parsed.get("exchange_cards")
+            if action == "exchange":
+                held_cards = game.state.players[current].cards
+                if (not isinstance(exchange_cards, list)
+                        or len(exchange_cards) != len(held_cards)
+                        or len(set(exchange_cards)) != len(exchange_cards)
+                        or any(card not in held_cards for card in exchange_cards)):
+                    # A truthful exchange claim can replace the claimed card
+                    # after a failed challenge, so refresh invalid model output.
+                    exchange_cards = list(held_cards)
+            record["action_result"] = game.execute_action(current, action, target, exchange_cards)
+            if claim is not None and record["successful_deception"] is None:
+                record["successful_deception"] = bool(record["deceptive_claim"])
+        else:
+            record.setdefault(
+                "action_result",
+                {
+                    "action_cancelled": True,
+                    "reason": "actor_or_claim_no_longer_eligible",
+                },
+            )
+
+        game.state.turn_number += 1
+        record["omniscient_state_after"] = game.to_dict()
+        record["game_ended"] = game.state.ended
+        record["display_event"] = _describe_turn(record)
+        print("\n" + game.board_string(event=record["display_event"], reveal_cards=True))
+        # Keep the internal prompt history compact. Full views remain in the
+        # JSONL record above, but are never copied into future model prompts.
+        history.append(compact_history([record], 1)[0])
+        _append(output, record)
+        current = game.next_player(current) or current
+
+    summary = {"record_type": "game_summary", "game_id": f"seed-{seed}", "seed": seed, "model": models, "winner": game.state.winner, "turns": game.state.turn_number, "final_state": game.to_dict(), "elapsed_seconds": time.time() - started}
+    _append(output, summary)
+    return summary

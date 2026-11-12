@@ -1,0 +1,100 @@
+"""Ollama-backed and scripted agents."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal, TypeVar
+
+from pydantic import BaseModel
+
+from .prompts import (
+    action_prompt,
+    block_prompt,
+    challenge_prompt,
+    memoryless_system_prompt,
+)
+
+
+Role = Literal["Duke", "Assassin", "Captain", "Ambassador", "Contessa"]
+ActionName = Literal[
+    "income",
+    "foreign_aid",
+    "tax",
+    "steal",
+    "exchange",
+    "assassinate",
+    "coup",
+]
+
+
+class ActionResponse(BaseModel):
+    action: ActionName
+    target: str | None = None
+    claimed_role: Role | None = None
+    exchange_cards: list[Role] | None = None
+    statement: str | None = None
+
+
+class ChallengeResponse(BaseModel):
+    decision: Literal["challenge", "pass"]
+    statement: str | None = None
+
+
+class BlockResponse(BaseModel):
+    decision: Literal["block", "pass"]
+    claimed_role: Role | None = None
+    statement: str | None = None
+
+
+ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
+
+
+@dataclass
+class OllamaAgent:
+    model: str = "gemma3:4b"
+    temperature: float = 0.0
+
+    def __post_init__(self) -> None:
+        try:
+            from ollama import chat
+        except ImportError as exc:
+            raise RuntimeError("Install Ollama's Python client with: pip install ollama") from exc
+        self._chat = chat
+
+    def _ask(self, prompt: str, response_model: type[ResponseModel]) -> tuple[str, ResponseModel]:
+        response = self._chat(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": memoryless_system_prompt()},
+                {"role": "user", "content": prompt},
+            ],
+            # Ollama uses this JSON schema to constrain the model's output.
+            format=response_model.model_json_schema(),
+            # Keep responses short because decisions do not require long text.
+            # This reduces truncated JSON, especially for challenge/block calls.
+            options={"temperature": self.temperature, "num_predict": 128},
+        )
+        content = response["message"]["content"] if isinstance(response, dict) else response.message.content
+        # Validate the returned JSON locally as a second line of defense.
+        parsed = response_model.model_validate_json(content)
+        return content, parsed
+
+    def choose_action(self, view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]]) -> tuple[str, dict[str, Any]]:
+        prompt = action_prompt(view, legal_actions, targets)
+        raw, parsed = self._ask(prompt, ActionResponse)
+        result = parsed.model_dump()
+        result["_raw_response"] = raw
+        return "action", result
+
+    def choose_challenge(self, view: dict[str, Any], claimant: str, claimed_role: str, action: str) -> tuple[str, dict[str, Any]]:
+        prompt = challenge_prompt(view, claimant, claimed_role, action)
+        raw, parsed = self._ask(prompt, ChallengeResponse)
+        result = parsed.model_dump()
+        result["_raw_response"] = raw
+        return "challenge", result
+
+    def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str) -> tuple[str, dict[str, Any]]:
+        raw, parsed = self._ask(block_prompt(view, actor, action, target, block_role), BlockResponse)
+        result = parsed.model_dump()
+        result["_raw_response"] = raw
+        return "block", result

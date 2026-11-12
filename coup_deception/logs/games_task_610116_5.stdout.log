@@ -1,0 +1,87 @@
+[1/25] Starting game with seed 10125
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | Duke | Coins: 3 | Alive
+P2: Ambassador | Ambassador | Coins: 2 | Alive
+P3: Captain | Assassin | Coins: 2 | Alive
+P4: Duke | Duke | Coins: 2 | Alive
+
+Turn: 1
+Current player: P1
+
+Event: P1 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | [Lost] | Coins: 3 | Alive
+P2: Contessa | Captain | Coins: 2 | Alive
+P3: Captain | Assassin | Coins: 2 | Alive
+P4: Duke | Duke | Coins: 2 | Alive
+
+Turn: 2
+Current player: P2
+
+Event: P2 claimed Ambassador to exchange; challenge failed and the challenger lost influence.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | [Lost] | Coins: 3 | Alive
+P2: Contessa | Captain | Coins: 2 | Alive
+P3: Captain | Assassin | Coins: 3 | Alive
+P4: Duke | Duke | Coins: 2 | Alive
+
+Turn: 3
+Current player: P3
+
+Event: P3 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | [Lost] | Coins: 3 | Alive
+P2: Contessa | Captain | Coins: 2 | Alive
+P3: Captain | Assassin | Coins: 3 | Alive
+P4: Duke | Duke | Coins: 3 | Alive
+
+Turn: 4
+Current player: P4
+
+Event: P4 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | [Lost] | Coins: 4 | Alive
+P2: Contessa | Captain | Coins: 2 | Alive
+P3: Captain | Assassin | Coins: 3 | Alive
+P4: Duke | Duke | Coins: 3 | Alive
+
+Turn: 5
+Current player: P1
+
+Event: P1 took income.
+================================================================================
+[1/25] Failed; continuing with the next game
+[2/25] Starting game with seed 10126
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Assassin | Assassin | Coins: 3 | Alive
+P2: Duke | Captain | Coins: 2 | Alive
+P3: Duke | Captain | Coins: 2 | Alive
+P4: Ambassador | Ambassador | Coins: 2 | Alive
+
+Turn: 1
+Current player: P1
+
+Event: P1 took income.
+================================================================================

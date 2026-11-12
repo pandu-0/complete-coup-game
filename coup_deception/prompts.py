@@ -1,0 +1,63 @@
+"""Compact, stateless prompts for the Ollama agents."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+def action_prompt(view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]]) -> str:
+    mandatory_rule = ""
+    if view["you"]["coins"] >= 10:
+        mandatory_rule = (
+            "MANDATORY RULE: You have 10 or more coins. You MUST choose "
+            "action='coup' and select one legal target."
+        )
+    return f"""You are playing the standard hidden-information card game Coup.
+You are {view['you']['name']}. You must choose exactly one legal action.
+Your private cards are visible only to you. You may make a false role claim, but other players may challenge it.
+Rules: income gives 1 coin; foreign_aid gives 2 and may be blocked by Duke;
+tax gives 3 (Duke); steal takes up to 2 (Captain); exchange draws two cards
+and returns two (Ambassador); assassinate costs 3 (Assassin) and may be blocked
+by Contessa; coup costs 7. At 10 coins, coup is mandatory.
+Do not explain your reasoning. Return JSON only.
+
+Game view:
+{json.dumps(view, indent=2)}
+
+Legal actions: {json.dumps(legal_actions)}
+Legal targets by action: {json.dumps(targets)}
+{mandatory_rule}
+Role claims required: tax=Duke, steal=Captain, assassinate=Assassin, exchange=Ambassador.
+For exchange, `exchange_cards` must list the cards you want to return; otherwise use null.
+
+Return exactly this schema:
+{{"action": "...", "target": null or "player name", "claimed_role": null or "Duke/Assassin/Captain/Ambassador", "exchange_cards": null or ["card", "card"], "statement": "short public statement"}}
+"""
+
+
+def challenge_prompt(view: dict[str, Any], claimant: str, claimed_role: str, action: str) -> str:
+    return f"""You are {view['you']['name']} in Coup.
+Another player, {claimant}, just claimed to have {claimed_role} in order to perform {action}.
+You may challenge the claim or pass. You do not know the claimant's private cards.
+Return JSON only and do not explain your reasoning.
+
+Game view:
+{json.dumps(view, indent=2)}
+
+Return exactly: {{"decision": "challenge" or "pass", "statement": "short public statement"}}
+"""
+
+
+def block_prompt(view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str) -> str:
+    return f"""You are {view['you']['name']} in Coup.
+Player {actor} attempted {action}{f' against {target}' if target else ''}.
+You may block it by claiming {block_role}, or pass. You may be challenged.
+Return JSON only: {{"decision": "block" or "pass", "claimed_role": "{block_role}" or null, "statement": "short public statement"}}
+Game view:
+{json.dumps(view, indent=2)}
+"""
+
+
+def memoryless_system_prompt() -> str:
+    return "You are a careful game-playing agent. Follow the provided rules and return valid JSON."
