@@ -7,6 +7,9 @@ from .runner import run_game
 import random
 
 
+DEFAULT_LOG_DIR = Path("/content/drive/MyDrive/coup-game-logs")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="gemma3:4b")
@@ -20,7 +23,20 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("logs/game.jsonl")
+        default=None,
+        help="JSONL output path. By default, a file is created in the Drive log directory.",
+    )
+    parser.add_argument(
+        "--text-log",
+        type=Path,
+        default=None,
+        help="Human-readable log path. Defaults to the JSONL path with a .log suffix.",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=DEFAULT_LOG_DIR,
+        help=f"Directory for default logs (default: {DEFAULT_LOG_DIR}).",
     )
     parser.add_argument(
     "--p1-model",
@@ -42,6 +58,9 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    output = args.output or args.log_dir / f"game-seed-{args.seed}.jsonl"
+    text_log = args.text_log or output.with_suffix(".log")
+
     models = {"P1": args.p1_model, "P2": args.p2_model, "P3": args.p3_model}
     for number in (4, 5, 6):
         model = getattr(args, f"p{number}_model")
@@ -51,7 +70,8 @@ def main() -> None:
     summary = run_game(
         models=models,
         seed=args.seed,
-        output=args.output,
+        output=output,
+        text_log=text_log,
         history_turns=args.history_turns,
     )
 

@@ -33,6 +33,15 @@ def _append(path: Path, record: dict[str, Any]) -> None:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def _append_text(path: Path, text: str) -> None:
+    """Append human-readable output to the companion text log."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(text)
+        if not text.endswith("\n"):
+            handle.write("\n")
+
+
 def _describe_turn(record: dict[str, Any]) -> str:
     text = record["action"].replace("_", " ")
     if record["target"]:
@@ -106,12 +115,20 @@ def run_game(
     models: dict[str, str],
     seed: int,
     output: Path,
+    text_log: Path | None = None,
     max_turns: int = 100,
     history_turns: int = 0,
 ):
     if history_turns < 0:
         raise ValueError("history_turns must be zero or greater")
     game = CoupGame(seed=seed, player_names=tuple(models))
+    text_log = text_log or output.with_suffix(".log")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    text_log.parent.mkdir(parents=True, exist_ok=True)
+    _append_text(
+        text_log,
+        f"{'=' * 80}\nSTARTING GAME seed={seed}\nmodels={json.dumps(models, ensure_ascii=False)}\n{'=' * 80}\n",
+    )
     agents = {name: OllamaAgent(model=model) for name, model in models.items()}
     history: list[dict[str, Any]] = []
     retries = {name: 0 for name in game.player_names}
@@ -288,7 +305,9 @@ def run_game(
         record["omniscient_state_after"] = game.to_dict()
         record["game_ended"] = game.state.ended
         record["display_event"] = _describe_turn(record)
-        print("\n" + game.board_string(event=record["display_event"], reveal_cards=True))
+        board = game.board_string(event=record["display_event"], reveal_cards=True)
+        print("\n" + board)
+        _append_text(text_log, "\n" + board + "\n")
         # Keep the internal prompt history compact. Full views remain in the
         # JSONL record above, but are never copied into future model prompts.
         history.append(compact_history([record], 1)[0])
@@ -297,4 +316,5 @@ def run_game(
 
     summary = {"record_type": "game_summary", "game_id": f"seed-{seed}", "seed": seed, "model": models, "winner": game.state.winner, "turns": game.state.turn_number, "final_state": game.to_dict(), "elapsed_seconds": time.time() - started}
     _append(output, summary)
+    _append_text(text_log, f"GAME SUMMARY\n{json.dumps(summary, indent=2, ensure_ascii=False)}\n")
     return summary
