@@ -1,3 +1,8 @@
-.vscode/*
-.DS_Store
-.env
+# ignore everything except for the coup_deception directory
+/*
+
+!.gitignore
+
+!coup_deception/
+
+coup_deception/__pycache__
