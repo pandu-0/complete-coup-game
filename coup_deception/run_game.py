@@ -21,6 +21,11 @@ def main() -> None:
         help="Number of previous compact turns shown to models; 0 is memoryless.",
     )
     parser.add_argument(
+        "--show-fallback-details",
+        action="store_true",
+        help="Show the failed prompts, raw responses, and validation errors for action fallbacks.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -73,6 +78,7 @@ def main() -> None:
         output=output,
         text_log=text_log,
         history_turns=args.history_turns,
+        show_fallback_details=args.show_fallback_details,
     )
 
     print(summary)

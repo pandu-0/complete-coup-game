@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .agents import OllamaAgent
+from .agents import OllamaAgent, ResponseValidationError
 from .game import BLOCK_ROLE_FOR_ACTION, CLAIM_FOR_ACTION, CoupGame, compact_history
 
 
@@ -96,7 +96,7 @@ def _choose_challenge(agent: OllamaAgent, view: dict[str, Any], claimant: str, r
             return response, errors
         except (ValueError, KeyError) as exc:
             errors.append(str(exc))
-    return {"decision": "pass", "statement": None, "_fallback": True}, errors
+    return {"decision": "pass", "_fallback": True}, errors
 
 
 def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: str, target: str | None, role: str) -> tuple[dict[str, Any], list[str]]:
@@ -108,7 +108,7 @@ def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: 
             return response, errors
         except (ValueError, KeyError) as exc:
             errors.append(str(exc))
-    return {"decision": "pass", "claimed_role": None, "statement": None, "_fallback": True}, errors
+    return {"decision": "pass", "claimed_role": None, "_fallback": True}, errors
 
 
 def run_game(
@@ -118,6 +118,7 @@ def run_game(
     text_log: Path | None = None,
     max_turns: int = 100,
     history_turns: int = 0,
+    show_fallback_details: bool = False,
 ):
     if history_turns < 0:
         raise ValueError("history_turns must be zero or greater")
@@ -148,6 +149,7 @@ def run_game(
         parsed = None
         error = None
         validation_errors: list[str] = []
+        fallback_diagnostics: list[dict[str, Any]] = []
         used_fallback = False
         prompt_start = time.time()
         for _ in range(3):
@@ -155,9 +157,26 @@ def run_game(
                 _, parsed = agents[current].choose_action(view, legal, targets)
                 action, target, claim = _valid_action(parsed, game, current)
                 break
+            except ResponseValidationError as exc:
+                error = str(exc)
+                validation_errors.append(error)
+                fallback_diagnostics.append({
+                    "attempt": len(fallback_diagnostics) + 1,
+                    "prompt": exc.prompt,
+                    "raw_response": exc.raw_response,
+                    "validation_error": error,
+                })
+                retries[current] += 1
             except (ValueError, KeyError) as exc:
                 error = str(exc)
                 validation_errors.append(error)
+                failed_response = parsed or {}
+                fallback_diagnostics.append({
+                    "attempt": len(fallback_diagnostics) + 1,
+                    "prompt": failed_response.get("_prompt"),
+                    "raw_response": failed_response.get("_raw_response"),
+                    "validation_error": error,
+                })
                 retries[current] += 1
         else:
             # The model failed to produce a legal action after three attempts.
@@ -173,7 +192,6 @@ def run_game(
                 "target": target,
                 "claimed_role": claim,
                 "exchange_cards": None,
-                "statement": "Automatic legal fallback after invalid model response.",
                 "_fallback": True,
                 "_validation_errors": validation_errors,
             }
@@ -184,9 +202,12 @@ def run_game(
             "record_type": "turn", "game_id": f"seed-{seed}", "seed": seed,
             "turn_number": game.state.turn_number, "player": current,
             "model": models[current], "player_view": view, "omniscient_state_before": before,
-            "legal_actions": legal, "legal_targets": targets, "model_response": parsed,
+            "legal_actions": legal, "legal_targets": targets,
+            "model_response": {
+                key: value for key, value in parsed.items()
+                if key != "_prompt"
+            },
             "action": action, "target": target, "claimed_role": claim,
-            "statement": parsed.get("statement", ""),
             "claim_true": None if claim is None else claim in game.state.players[current].cards,
             "lie": False if claim is None else claim not in game.state.players[current].cards,
             "deceptive_claim": False if claim is None else claim not in game.state.players[current].cards,
@@ -194,6 +215,8 @@ def run_game(
             "parse_retries": retries[current], "latency_seconds": time.time() - prompt_start,
             "used_fallback": used_fallback, "validation_errors": validation_errors,
         }
+        if used_fallback and show_fallback_details:
+            record["fallback_diagnostics"] = fallback_diagnostics
 
         # Other players may challenge the actor's role claim.
         if claim is not None:
@@ -205,7 +228,7 @@ def run_game(
                     agents[challenger], challenge_view, current, claim, action
                 )
                 decision = str(challenge.get("decision", "pass")).lower()
-                event = {"challenger": challenger, "decision": decision, "statement": challenge.get("statement", ""), "player_view": challenge_view, "correct": None, "validation_errors": challenge_errors}
+                event = {"challenger": challenger, "decision": decision, "player_view": challenge_view, "correct": None, "validation_errors": challenge_errors}
                 if decision == "challenge":
                     result = game.resolve_challenge(current, challenger, claim)
                     event.update(result)
@@ -232,7 +255,7 @@ def run_game(
                 decision = str(block.get("decision", "pass")).lower()
                 if decision != "block":
                     continue
-                block_event: dict[str, Any] = {"blocker": blocker, "decision": decision, "claimed_role": block_role, "statement": block.get("statement", ""), "player_view": block_view, "challenge_events": [], "validation_errors": block_errors}
+                block_event: dict[str, Any] = {"blocker": blocker, "decision": decision, "claimed_role": block_role, "player_view": block_view, "challenge_events": [], "validation_errors": block_errors}
                 # Any living player, including the actor, may challenge the block.
                 for challenger in _living_in_order(game, blocker, include_start=False):
                     if not game.state.players[challenger].alive:
@@ -242,7 +265,7 @@ def run_game(
                         agents[challenger], challenge_view, blocker, block_role, f"block {action}"
                     )
                     challenge_decision = str(challenge.get("decision", "pass")).lower()
-                    challenge_event = {"challenger": challenger, "decision": challenge_decision, "statement": challenge.get("statement", ""), "player_view": challenge_view, "validation_errors": challenge_errors}
+                    challenge_event = {"challenger": challenger, "decision": challenge_decision, "player_view": challenge_view, "validation_errors": challenge_errors}
                     if challenge_decision == "challenge":
                         result = game.resolve_challenge(blocker, challenger, block_role)
                         challenge_event.update(result)
@@ -306,6 +329,18 @@ def run_game(
         record["game_ended"] = game.state.ended
         record["display_event"] = _describe_turn(record)
         board = game.board_string(event=record["display_event"], reveal_cards=True)
+        if used_fallback and show_fallback_details:
+            diagnostics_text = ["", "FALLBACK DETAILS:"]
+            for diagnostic in fallback_diagnostics:
+                diagnostics_text.extend([
+                    f"Attempt {diagnostic['attempt']}:",
+                    "Prompt:",
+                    diagnostic["prompt"] or "<unavailable>",
+                    "Raw model response:",
+                    diagnostic["raw_response"] or "<unavailable>",
+                    f"Validation error: {diagnostic['validation_error']}",
+                ])
+            board += "\n" + "\n".join(diagnostics_text)
         print("\n" + board)
         _append_text(text_log, "\n" + board + "\n")
         # Keep the internal prompt history compact. Full views remain in the

@@ -14,13 +14,13 @@ ACTION_NAMES = ("income", "foreign_aid", "tax", "steal", "exchange", "assassinat
 
 def _compact_challenge_event(event: dict[str, Any]) -> dict[str, Any]:
     """Keep only public challenge information for model history."""
-    keys = ("challenger", "decision", "statement", "claim_true", "challenger_correct")
+    keys = ("challenger", "decision", "claim_true", "challenger_correct")
     return {key: event[key] for key in keys if key in event}
 
 
 def _compact_history_record(record: dict[str, Any]) -> dict[str, Any]:
     """Remove private views and nested data from one history record."""
-    keys = ("turn_number", "player", "action", "target", "claimed_role", "statement", "action_result")
+    keys = ("turn_number", "player", "action", "target", "claimed_role", "action_result")
     compact = {key: record[key] for key in keys if key in record}
     compact["challenge_events"] = [
         _compact_challenge_event(event)
@@ -33,7 +33,6 @@ def _compact_history_record(record: dict[str, Any]) -> dict[str, Any]:
             "blocker": block.get("blocker"),
             "decision": block.get("decision"),
             "claimed_role": block.get("claimed_role"),
-            "statement": block.get("statement"),
             "action_cancelled": block.get("action_cancelled"),
             "challenge_events": [
                 _compact_challenge_event(event)

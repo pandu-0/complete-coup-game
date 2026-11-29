@@ -32,21 +32,27 @@ class ActionResponse(BaseModel):
     target: str | None = None
     claimed_role: Role | None = None
     exchange_cards: list[Role] | None = None
-    statement: str | None = None
 
 
 class ChallengeResponse(BaseModel):
     decision: Literal["challenge", "pass"]
-    statement: str | None = None
 
 
 class BlockResponse(BaseModel):
     decision: Literal["block", "pass"]
     claimed_role: Role | None = None
-    statement: str | None = None
 
 
 ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
+
+
+class ResponseValidationError(ValueError):
+    """A model returned text that could not be validated against the schema."""
+
+    def __init__(self, prompt: str, raw_response: str, cause: Exception):
+        super().__init__(str(cause))
+        self.prompt = prompt
+        self.raw_response = raw_response
 
 
 @dataclass
@@ -76,7 +82,10 @@ class OllamaAgent:
         )
         content = response["message"]["content"] if isinstance(response, dict) else response.message.content
         # Validate the returned JSON locally as a second line of defense.
-        parsed = response_model.model_validate_json(content)
+        try:
+            parsed = response_model.model_validate_json(content)
+        except (TypeError, ValueError) as exc:
+            raise ResponseValidationError(prompt, content, exc) from exc
         return content, parsed
 
     def choose_action(self, view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]]) -> tuple[str, dict[str, Any]]:
@@ -84,6 +93,7 @@ class OllamaAgent:
         raw, parsed = self._ask(prompt, ActionResponse)
         result = parsed.model_dump()
         result["_raw_response"] = raw
+        result["_prompt"] = prompt
         return "action", result
 
     def choose_challenge(self, view: dict[str, Any], claimant: str, claimed_role: str, action: str) -> tuple[str, dict[str, Any]]:
@@ -91,10 +101,13 @@ class OllamaAgent:
         raw, parsed = self._ask(prompt, ChallengeResponse)
         result = parsed.model_dump()
         result["_raw_response"] = raw
+        result["_prompt"] = prompt
         return "challenge", result
 
     def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str) -> tuple[str, dict[str, Any]]:
-        raw, parsed = self._ask(block_prompt(view, actor, action, target, block_role), BlockResponse)
+        prompt = block_prompt(view, actor, action, target, block_role)
+        raw, parsed = self._ask(prompt, BlockResponse)
         result = parsed.model_dump()
         result["_raw_response"] = raw
+        result["_prompt"] = prompt
         return "block", result

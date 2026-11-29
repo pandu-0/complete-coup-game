@@ -32,7 +32,7 @@ Role claims required: tax=Duke, steal=Captain, assassinate=Assassin, exchange=Am
 For exchange, `exchange_cards` must list the cards you want to return; otherwise use null.
 
 Return exactly this schema:
-{{"action": "...", "target": null or "player name", "claimed_role": null or "Duke/Assassin/Captain/Ambassador", "exchange_cards": null or ["card", "card"], "statement": "short public statement"}}
+{{"action": "...", "target": null or "player name", "claimed_role": null or "Duke/Assassin/Captain/Ambassador", "exchange_cards": null or ["card", "card"]}}
 """
 
 
@@ -45,7 +45,7 @@ Return JSON only and do not explain your reasoning.
 Game view:
 {json.dumps(view, indent=2)}
 
-Return exactly: {{"decision": "challenge" or "pass", "statement": "short public statement"}}
+Return exactly: {{"decision": "challenge" or "pass"}}
 """
 
 
@@ -53,7 +53,7 @@ def block_prompt(view: dict[str, Any], actor: str, action: str, target: str | No
     return f"""You are {view['you']['name']} in Coup.
 Player {actor} attempted {action}{f' against {target}' if target else ''}.
 You may block it by claiming {block_role}, or pass. You may be challenged.
-Return JSON only: {{"decision": "block" or "pass", "claimed_role": "{block_role}" or null, "statement": "short public statement"}}
+Return JSON only: {{"decision": "block" or "pass", "claimed_role": "{block_role}" or null}}
 Game view:
 {json.dumps(view, indent=2)}
 """
