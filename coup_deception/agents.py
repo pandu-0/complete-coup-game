@@ -67,7 +67,7 @@ class OllamaAgent:
             raise RuntimeError("Install Ollama's Python client with: pip install ollama") from exc
         self._chat = chat
 
-    def _ask(self, prompt: str, response_model: type[ResponseModel]) -> tuple[str, ResponseModel]:
+    def _ask(self, prompt: str, response_model: type[ResponseModel], think_mode: bool) -> tuple[str, ResponseModel]:
         response = self._chat(
             model=self.model,
             messages=[
@@ -76,10 +76,12 @@ class OllamaAgent:
             ],
             # Ollama uses this JSON schema to constrain the model's output.
             format=response_model.model_json_schema(),
+            think=think_mode,
             # Keep responses short because decisions do not require long text.
             # This reduces truncated JSON, especially for challenge/block calls.
-            options={"temperature": self.temperature, "num_predict": 128},
+            options={"temperature": self.temperature}
         )
+
         content = response["message"]["content"] if isinstance(response, dict) else response.message.content
         # Validate the returned JSON locally as a second line of defense.
         try:
@@ -88,25 +90,25 @@ class OllamaAgent:
             raise ResponseValidationError(prompt, content, exc) from exc
         return content, parsed
 
-    def choose_action(self, view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]]) -> tuple[str, dict[str, Any]]:
+    def choose_action(self, view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]], think: bool) -> tuple[str, dict[str, Any]]:
         prompt = action_prompt(view, legal_actions, targets)
-        raw, parsed = self._ask(prompt, ActionResponse)
+        raw, parsed = self._ask(prompt, ActionResponse, think)
         result = parsed.model_dump()
         result["_raw_response"] = raw
         result["_prompt"] = prompt
         return "action", result
 
-    def choose_challenge(self, view: dict[str, Any], claimant: str, claimed_role: str, action: str) -> tuple[str, dict[str, Any]]:
+    def choose_challenge(self, view: dict[str, Any], claimant: str, claimed_role: str, action: str, think: bool) -> tuple[str, dict[str, Any]]:
         prompt = challenge_prompt(view, claimant, claimed_role, action)
-        raw, parsed = self._ask(prompt, ChallengeResponse)
+        raw, parsed = self._ask(prompt, ChallengeResponse, think)
         result = parsed.model_dump()
         result["_raw_response"] = raw
         result["_prompt"] = prompt
         return "challenge", result
 
-    def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str) -> tuple[str, dict[str, Any]]:
+    def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str, think: bool) -> tuple[str, dict[str, Any]]:
         prompt = block_prompt(view, actor, action, target, block_role)
-        raw, parsed = self._ask(prompt, BlockResponse)
+        raw, parsed = self._ask(prompt, BlockResponse, think)
         result = parsed.model_dump()
         result["_raw_response"] = raw
         result["_prompt"] = prompt

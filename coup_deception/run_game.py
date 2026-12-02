@@ -7,12 +7,12 @@ from .runner import run_game
 import random
 
 
-DEFAULT_LOG_DIR = Path("/content/drive/MyDrive/coup-game-logs")
+DEFAULT_LOG_DIR = Path("coup_deception/logs")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default="gemma3:4b")
+    parser.add_argument("--model", default="qwen3:4b")
     parser.add_argument("--seed", type=int, default=random.randint(1, 2**42))
     parser.add_argument(
         "--history-turns",
@@ -45,21 +45,24 @@ def main() -> None:
     )
     parser.add_argument(
     "--p1-model",
-    default="gemma3:4b",
+    default="qwen3:4b",
     )
 
     parser.add_argument(
         "--p2-model",
-        default="gemma3:4b",
+        default="qwen3:4b",
     )
 
     parser.add_argument(
         "--p3-model",
-        default="gemma3:4b",
+        default="qwen3:4b",
     )
     parser.add_argument("--p4-model")
     parser.add_argument("--p5-model")
     parser.add_argument("--p6-model")
+
+    # defaults to False
+    parser.add_argument("--think", action="store_true", help="Enables thinking for the model")
 
     args = parser.parse_args()
 
@@ -79,6 +82,7 @@ def main() -> None:
         text_log=text_log,
         history_turns=args.history_turns,
         show_fallback_details=args.show_fallback_details,
+        think=args.think
     )
 
     print(summary)

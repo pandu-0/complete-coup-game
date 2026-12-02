@@ -1,0 +1,106 @@
+================================================================================
+STARTING GAME seed=1000
+models={"P1": "gemma4:e4b", "P2": "gemma4:e4b", "P3": "gemma4:e4b", "P4": "gemma4:e4b"}
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 3 | Alive
+P2: Ambassador | Duke | Coins: 2 | Alive
+P3: Contessa | Assassin | Coins: 2 | Alive
+P4: Ambassador | Captain | Coins: 2 | Alive
+
+Turn: 1
+Current player: P1
+
+Event: P1 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 3 | Alive
+P2: Ambassador | Duke | Coins: 3 | Alive
+P3: Contessa | Assassin | Coins: 2 | Alive
+P4: Ambassador | Captain | Coins: 2 | Alive
+
+Turn: 2
+Current player: P2
+
+Event: P2 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 3 | Alive
+P2: Ambassador | Duke | Coins: 3 | Alive
+P3: Contessa | Assassin | Coins: 3 | Alive
+P4: Ambassador | Captain | Coins: 2 | Alive
+
+Turn: 3
+Current player: P3
+
+Event: P3 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 3 | Alive
+P2: Ambassador | Duke | Coins: 3 | Alive
+P3: Contessa | Assassin | Coins: 3 | Alive
+P4: Ambassador | Captain | Coins: 3 | Alive
+
+Turn: 4
+Current player: P4
+
+Event: P4 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 4 | Alive
+P2: Ambassador | Duke | Coins: 3 | Alive
+P3: Contessa | Assassin | Coins: 3 | Alive
+P4: Ambassador | Captain | Coins: 3 | Alive
+
+Turn: 5
+Current player: P1
+
+Event: P1 took income.
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 4 | Alive
+P2: Ambassador | Duke | Coins: 4 | Alive
+P3: Contessa | Assassin | Coins: 3 | Alive
+P4: Ambassador | Captain | Coins: 3 | Alive
+
+Turn: 6
+Current player: P2
+
+Event: P2 took income.
+================================================================================
+================================================================================
+STARTING GAME seed=1000
+models={"P1": "qwen3:4b", "P2": "qwen3:4b", "P3": "qwen3:4b", "P4": "qwen3:4b"}
+================================================================================
+
+================================================================================
+                                COUP GAME BOARD                                 
+
+P1: Contessa | Captain | Coins: 3 | Alive
+P2: Ambassador | Duke | Coins: 2 | Alive
+P3: Contessa | Assassin | Coins: 2 | Alive
+P4: Ambassador | Captain | Coins: 2 | Alive
+
+Turn: 1
+Current player: P1
+
+Event: P1 took income.
+================================================================================

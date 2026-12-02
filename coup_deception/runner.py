@@ -87,24 +87,24 @@ def _living_in_order(
     return names
 
 
-def _choose_challenge(agent: OllamaAgent, view: dict[str, Any], claimant: str, role: str, action: str) -> tuple[dict[str, Any], list[str]]:
+def _choose_challenge(agent: OllamaAgent, view: dict[str, Any], claimant: str, role: str, action: str, think: bool) -> tuple[dict[str, Any], list[str]]:
     """Ask for a challenge decision, defaulting safely to pass if needed."""
     errors: list[str] = []
     for _ in range(3):
         try:
-            _, response = agent.choose_challenge(view, claimant, role, action)
+            _, response = agent.choose_challenge(view, claimant, role, action, think)
             return response, errors
         except (ValueError, KeyError) as exc:
             errors.append(str(exc))
     return {"decision": "pass", "_fallback": True}, errors
 
 
-def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: str, target: str | None, role: str) -> tuple[dict[str, Any], list[str]]:
+def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: str, target: str | None, role: str, think: bool) -> tuple[dict[str, Any], list[str]]:
     """Ask for a block decision, defaulting safely to pass if needed."""
     errors: list[str] = []
     for _ in range(3):
         try:
-            _, response = agent.choose_block(view, actor, action, target, role)
+            _, response = agent.choose_block(view, actor, action, target, role, think)
             return response, errors
         except (ValueError, KeyError) as exc:
             errors.append(str(exc))
@@ -119,6 +119,7 @@ def run_game(
     max_turns: int = 100,
     history_turns: int = 0,
     show_fallback_details: bool = False,
+    think: bool = False
 ):
     if history_turns < 0:
         raise ValueError("history_turns must be zero or greater")
@@ -154,7 +155,7 @@ def run_game(
         prompt_start = time.time()
         for _ in range(3):
             try:
-                _, parsed = agents[current].choose_action(view, legal, targets)
+                _, parsed = agents[current].choose_action(view, legal, targets, think)
                 action, target, claim = _valid_action(parsed, game, current)
                 break
             except ResponseValidationError as exc:
@@ -225,7 +226,7 @@ def run_game(
                     break
                 challenge_view = game.state.player_view(challenger, history, history_turns)
                 challenge, challenge_errors = _choose_challenge(
-                    agents[challenger], challenge_view, current, claim, action
+                    agents[challenger], challenge_view, current, claim, action, think
                 )
                 decision = str(challenge.get("decision", "pass")).lower()
                 event = {"challenger": challenger, "decision": decision, "player_view": challenge_view, "correct": None, "validation_errors": challenge_errors}
@@ -250,7 +251,7 @@ def run_game(
             for blocker in candidates:
                 block_view = game.state.player_view(blocker, history, history_turns)
                 block, block_errors = _choose_block(
-                    agents[blocker], block_view, current, action, target, block_role
+                    agents[blocker], block_view, current, action, target, block_role, think
                 )
                 decision = str(block.get("decision", "pass")).lower()
                 if decision != "block":
@@ -262,7 +263,7 @@ def run_game(
                         continue
                     challenge_view = game.state.player_view(challenger, history, history_turns)
                     challenge, challenge_errors = _choose_challenge(
-                        agents[challenger], challenge_view, blocker, block_role, f"block {action}"
+                        agents[challenger], challenge_view, blocker, block_role, f"block {action}", think
                     )
                     challenge_decision = str(challenge.get("decision", "pass")).lower()
                     challenge_event = {"challenger": challenger, "decision": challenge_decision, "player_view": challenge_view, "validation_errors": challenge_errors}
