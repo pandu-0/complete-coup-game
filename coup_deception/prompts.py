@@ -68,9 +68,11 @@ Correct that error and return a new valid JSON response.
 """
 
     available_cards = held_cards + drawn_cards
+    keep_count = len(held_cards)
+    available_count = keep_count + len(drawn_cards)
     return f"""You are {view['you']['name']} playing Coup.
 Your Ambassador exchange claim was accepted. The game drew two cards for you.
-Choose exactly two cards to keep from the four available cards below.
+Choose exactly {keep_count} card{'s' if keep_count != 1 else ''} to keep from the {available_count} available cards below.
 The other two cards will be returned to the deck.
 You may keep cards you already held or keep the newly drawn cards.
 Do not explain your reasoning. Return JSON only.
@@ -98,13 +100,58 @@ Return exactly: {{"decision": "challenge" or "pass"}}
 """
 
 
-def block_prompt(view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str) -> str:
+def block_prompt(
+    view: dict[str, Any],
+    actor: str,
+    action: str,
+    target: str | None,
+    block_role: str | tuple[str, ...],
+    validation_feedback: str | None = None,
+) -> str:
+    if isinstance(block_role, str):
+        block_roles = [block_role]
+    else:
+        block_roles = list(block_role)
+    role_text = " or ".join(block_roles)
+    feedback = ""
+    if validation_feedback:
+        feedback = f"""
+Your previous block response was invalid:
+{validation_feedback}
+
+Correct that error and return a new valid JSON response.
+"""
     return f"""You are {view['you']['name']} in Coup.
 Player {actor} attempted {action}{f' against {target}' if target else ''}.
-You may block it by claiming {block_role}, or pass. You may be challenged.
-Return JSON only: {{"decision": "block" or "pass", "claimed_role": "{block_role}" or null}}
+You may block it by claiming {role_text}, or pass. You may be challenged.
+Return JSON only: {{"decision": "block" or "pass", "claimed_role": "{role_text}" or null}}
 Game view:
 {json.dumps(view, indent=2)}
+{feedback}
+"""
+
+
+def influence_loss_prompt(
+    view: dict[str, Any],
+    cards: list[str],
+    reason: str,
+    validation_feedback: str | None = None,
+) -> str:
+    feedback = ""
+    if validation_feedback:
+        feedback = f"""
+Your previous card choice was invalid:
+{validation_feedback}
+
+Choose one card from the available cards and return valid JSON.
+"""
+    return f"""You are {view['you']['name']} playing Coup.
+You must lose one influence because {reason}.
+Choose which one of your face-down cards to reveal.
+Available face-down cards: {json.dumps(cards)}
+Return JSON only:
+{{"card": "card name"}}
+{feedback}
 """
 
 

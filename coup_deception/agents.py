@@ -12,6 +12,7 @@ from .prompts import (
     block_prompt,
     challenge_prompt,
     exchange_prompt,
+    influence_loss_prompt,
     memoryless_system_prompt,
 )
 
@@ -37,6 +38,10 @@ class ActionResponse(BaseModel):
 
 class ExchangeResponse(BaseModel):
     keep_cards: list[Role]
+
+
+class InfluenceLossResponse(BaseModel):
+    card: Role
 
 
 class ChallengeResponse(BaseModel):
@@ -138,10 +143,46 @@ class OllamaAgent:
         result["_prompt"] = prompt
         return "exchange", result
 
-    def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str, think: bool) -> tuple[str, dict[str, Any]]:
-        prompt = block_prompt(view, actor, action, target, block_role)
+    def choose_block(
+        self,
+        view: dict[str, Any],
+        actor: str,
+        action: str,
+        target: str | None,
+        block_role: str | tuple[str, ...],
+        think: bool,
+        validation_feedback: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        prompt = block_prompt(
+            view,
+            actor,
+            action,
+            target,
+            block_role,
+            validation_feedback,
+        )
         raw, parsed = self._ask(prompt, BlockResponse, think)
         result = parsed.model_dump()
         result["_raw_response"] = raw
         result["_prompt"] = prompt
         return "block", result
+
+    def choose_influence_loss(
+        self,
+        view: dict[str, Any],
+        cards: list[str],
+        reason: str,
+        think: bool,
+        validation_feedback: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        prompt = influence_loss_prompt(
+            view,
+            cards,
+            reason,
+            validation_feedback,
+        )
+        raw, parsed = self._ask(prompt, InfluenceLossResponse, think)
+        result = parsed.model_dump()
+        result["_raw_response"] = raw
+        result["_prompt"] = prompt
+        return "influence_loss", result
