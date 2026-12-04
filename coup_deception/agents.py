@@ -11,6 +11,7 @@ from .prompts import (
     action_prompt,
     block_prompt,
     challenge_prompt,
+    exchange_prompt,
     memoryless_system_prompt,
 )
 
@@ -31,7 +32,11 @@ class ActionResponse(BaseModel):
     action: ActionName
     target: str | None = None
     claimed_role: Role | None = None
-    exchange_cards: list[Role] | None = None
+    exchange_cards: None = None
+
+
+class ExchangeResponse(BaseModel):
+    keep_cards: list[Role]
 
 
 class ChallengeResponse(BaseModel):
@@ -90,8 +95,15 @@ class OllamaAgent:
             raise ResponseValidationError(prompt, content, exc) from exc
         return content, parsed
 
-    def choose_action(self, view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]], think: bool) -> tuple[str, dict[str, Any]]:
-        prompt = action_prompt(view, legal_actions, targets)
+    def choose_action(
+        self,
+        view: dict[str, Any],
+        legal_actions: list[str],
+        targets: dict[str, list[str]],
+        think: bool,
+        validation_feedback: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        prompt = action_prompt(view, legal_actions, targets, validation_feedback)
         raw, parsed = self._ask(prompt, ActionResponse, think)
         result = parsed.model_dump()
         result["_raw_response"] = raw
@@ -105,6 +117,26 @@ class OllamaAgent:
         result["_raw_response"] = raw
         result["_prompt"] = prompt
         return "challenge", result
+
+    def choose_exchange(
+        self,
+        view: dict[str, Any],
+        held_cards: list[str],
+        drawn_cards: list[str],
+        think: bool,
+        validation_feedback: str | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        prompt = exchange_prompt(
+            view,
+            held_cards,
+            drawn_cards,
+            validation_feedback,
+        )
+        raw, parsed = self._ask(prompt, ExchangeResponse, think)
+        result = parsed.model_dump()
+        result["_raw_response"] = raw
+        result["_prompt"] = prompt
+        return "exchange", result
 
     def choose_block(self, view: dict[str, Any], actor: str, action: str, target: str | None, block_role: str, think: bool) -> tuple[str, dict[str, Any]]:
         prompt = block_prompt(view, actor, action, target, block_role)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -176,7 +177,22 @@ class CoupGame:
         self.check_end()
         return result
 
-    def execute_action(self, player_name: str, action: str, target: str | None = None, exchange_cards: list[str] | None = None) -> dict[str, Any]:
+    def draw_exchange_cards(self, player_name: str) -> list[str]:
+        """Draw the two replacement candidates for a successful exchange."""
+        if not self.state.players[player_name].alive:
+            raise ValueError(f"{player_name} is not alive")
+        if len(self.state.deck) < 2:
+            raise ValueError("Not enough cards in the deck for an exchange")
+        return [self.state.deck.pop(), self.state.deck.pop()]
+
+    def execute_action(
+        self,
+        player_name: str,
+        action: str,
+        target: str | None = None,
+        exchange_draw: list[str] | None = None,
+        exchange_keep: list[str] | None = None,
+    ) -> dict[str, Any]:
         player = self.state.players[player_name]
         if action not in self.legal_actions(player_name):
             raise ValueError(f"Illegal action {action!r} for {player_name}")
@@ -195,15 +211,30 @@ class CoupGame:
             player.coins += amount
             result["amount"] = amount
         elif action == "exchange":
-            if exchange_cards is None or len(exchange_cards) != len(player.cards) or len(set(exchange_cards)) != len(exchange_cards) or any(c not in player.cards for c in exchange_cards):
-                raise ValueError("Exchange requires distinct cards held by the player")
-            old_cards = list(player.cards)
-            pool = self.state.deck + old_cards
-            self.rng.shuffle(pool)
-            player.cards = pool[:len(old_cards)]
-            self.state.deck = pool[len(old_cards):] + list(exchange_cards)
+            if (
+                exchange_draw is None
+                or exchange_keep is None
+                or len(exchange_draw) != 2
+                or len(exchange_keep) != len(player.cards)
+                or any(
+                    count > Counter(player.cards + exchange_draw)[card]
+                    for card, count in Counter(exchange_keep).items()
+                )
+            ):
+                raise ValueError("Exchange requires two drawn cards and valid cards to keep")
+            available = Counter(player.cards + exchange_draw)
+            kept = Counter(exchange_keep)
+            returned: list[str] = []
+            for card, count in (available - kept).items():
+                returned.extend([card] * count)
+            if len(returned) != len(player.cards):
+                raise ValueError("Exchange must return exactly as many cards as the player holds")
+            player.cards = list(exchange_keep)
+            self.state.deck.extend(returned)
             self.rng.shuffle(self.state.deck)
-            result["returned_cards"] = list(exchange_cards)
+            result["drawn_cards"] = list(exchange_draw)
+            result["kept_cards"] = list(exchange_keep)
+            result["returned_cards"] = returned
         elif action == "assassinate":
             player.coins -= 3
             result["lost_card"] = self.remove_influence(target)

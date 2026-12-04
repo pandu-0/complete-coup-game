@@ -6,13 +6,27 @@ import json
 from typing import Any
 
 
-def action_prompt(view: dict[str, Any], legal_actions: list[str], targets: dict[str, list[str]]) -> str:
+def action_prompt(
+    view: dict[str, Any],
+    legal_actions: list[str],
+    targets: dict[str, list[str]],
+    validation_feedback: str | None = None,
+) -> str:
     mandatory_rule = ""
     if view["you"]["coins"] >= 10:
         mandatory_rule = (
             "MANDATORY RULE: You have 10 or more coins. You MUST choose "
             "action='coup' and select one legal target."
         )
+    feedback = ""
+    if validation_feedback:
+        feedback = f"""
+Your previous response was invalid:
+{validation_feedback}
+
+Correct that error and return a new valid JSON response. Do not repeat the invalid response.
+"""
+
     return f"""You are playing the standard hidden-information card game Coup.
 You are {view['you']['name']}. You must choose exactly one legal action.
 Your private cards are visible only to you. You may make a false role claim, but other players may challenge it.
@@ -29,10 +43,45 @@ Legal actions: {json.dumps(legal_actions)}
 Legal targets by action: {json.dumps(targets)}
 {mandatory_rule}
 Role claims required: tax=Duke, steal=Captain, assassinate=Assassin, exchange=Ambassador.
-For exchange, `exchange_cards` must list the cards you want to return; otherwise use null.
+For exchange, set `exchange_cards` to null. You will choose cards after the
+Ambassador claim is resolved and the game draws two cards for you.
 
 Return exactly this schema:
-{{"action": "...", "target": null or "player name", "claimed_role": null or "Duke/Assassin/Captain/Ambassador", "exchange_cards": null or ["card", "card"]}}
+{{"action": "...", "target": null or "player name", "claimed_role": null or "Duke/Assassin/Captain/Ambassador", "exchange_cards": null}}
+{feedback}
+"""
+
+
+def exchange_prompt(
+    view: dict[str, Any],
+    held_cards: list[str],
+    drawn_cards: list[str],
+    validation_feedback: str | None = None,
+) -> str:
+    feedback = ""
+    if validation_feedback:
+        feedback = f"""
+Your previous exchange selection was invalid:
+{validation_feedback}
+
+Correct that error and return a new valid JSON response.
+"""
+
+    available_cards = held_cards + drawn_cards
+    return f"""You are {view['you']['name']} playing Coup.
+Your Ambassador exchange claim was accepted. The game drew two cards for you.
+Choose exactly two cards to keep from the four available cards below.
+The other two cards will be returned to the deck.
+You may keep cards you already held or keep the newly drawn cards.
+Do not explain your reasoning. Return JSON only.
+
+Your original cards: {json.dumps(held_cards)}
+Newly drawn cards: {json.dumps(drawn_cards)}
+All available cards: {json.dumps(available_cards)}
+
+Return exactly:
+{{"keep_cards": ["card", "card"]}}
+{feedback}
 """
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,65 @@ def _valid_action(parsed: dict[str, Any], game: CoupGame, player: str):
         raise ValueError(f"{action} requires claimed_role={required}")
     if required is None:
         claim = None
+
     return action, target, claim
+
+
+def _valid_exchange_selection(
+    parsed: dict[str, Any],
+    held_cards: list[str],
+    drawn_cards: list[str],
+) -> list[str]:
+    keep_cards = parsed.get("keep_cards")
+    if not isinstance(keep_cards, list):
+        raise ValueError("exchange requires keep_cards to be a list")
+    if len(keep_cards) != len(held_cards):
+        raise ValueError(
+            f"exchange requires exactly {len(held_cards)} keep_cards"
+        )
+    available_counts = Counter(held_cards + drawn_cards)
+    kept_counts = Counter(keep_cards)
+    if any(
+        count > available_counts[card]
+        for card, count in kept_counts.items()
+    ):
+        raise ValueError("keep_cards must contain only cards currently available")
+    return keep_cards
+
+
+def _choose_exchange(
+    agent: OllamaAgent,
+    view: dict[str, Any],
+    held_cards: list[str],
+    drawn_cards: list[str],
+    think: bool,
+) -> tuple[dict[str, Any], list[str]]:
+    """Ask the model which two cards to keep after an exchange draw."""
+    errors: list[str] = []
+    validation_feedback: str | None = None
+    for _ in range(3):
+        try:
+            _, response = agent.choose_exchange(
+                view,
+                held_cards,
+                drawn_cards,
+                think,
+                validation_feedback=validation_feedback,
+            )
+            _valid_exchange_selection(response, held_cards, drawn_cards)
+            return response, errors
+        except ResponseValidationError as exc:
+            error = str(exc)
+            validation_feedback = error
+            errors.append(error)
+        except (ValueError, KeyError) as exc:
+            error = str(exc)
+            validation_feedback = error
+            errors.append(error)
+    return {
+        "keep_cards": list(held_cards),
+        "_fallback": True,
+    }, errors
 
 
 def _append(path: Path, record: dict[str, Any]) -> None:
@@ -153,13 +212,21 @@ def run_game(
         fallback_diagnostics: list[dict[str, Any]] = []
         used_fallback = False
         prompt_start = time.time()
+        validation_feedback: str | None = None
         for _ in range(3):
             try:
-                _, parsed = agents[current].choose_action(view, legal, targets, think)
+                _, parsed = agents[current].choose_action(
+                    view,
+                    legal,
+                    targets,
+                    think,
+                    validation_feedback=validation_feedback,
+                )
                 action, target, claim = _valid_action(parsed, game, current)
                 break
             except ResponseValidationError as exc:
                 error = str(exc)
+                validation_feedback = error
                 validation_errors.append(error)
                 fallback_diagnostics.append({
                     "attempt": len(fallback_diagnostics) + 1,
@@ -170,6 +237,7 @@ def run_game(
                 retries[current] += 1
             except (ValueError, KeyError) as exc:
                 error = str(exc)
+                validation_feedback = error
                 validation_errors.append(error)
                 failed_response = parsed or {}
                 fallback_diagnostics.append({
@@ -303,17 +371,34 @@ def run_game(
                 }
 
         if can_execute:
-            exchange_cards = parsed.get("exchange_cards")
+            exchange_draw = None
+            exchange_keep = None
             if action == "exchange":
-                held_cards = game.state.players[current].cards
-                if (not isinstance(exchange_cards, list)
-                        or len(exchange_cards) != len(held_cards)
-                        or len(set(exchange_cards)) != len(exchange_cards)
-                        or any(card not in held_cards for card in exchange_cards)):
-                    # A truthful exchange claim can replace the claimed card
-                    # after a failed challenge, so refresh invalid model output.
-                    exchange_cards = list(held_cards)
-            record["action_result"] = game.execute_action(current, action, target, exchange_cards)
+                held_cards = list(game.state.players[current].cards)
+                exchange_draw = game.draw_exchange_cards(current)
+                exchange_view = game.state.player_view(current, history, history_turns)
+                exchange_response, exchange_errors = _choose_exchange(
+                    agents[current],
+                    exchange_view,
+                    held_cards,
+                    exchange_draw,
+                    think,
+                )
+                exchange_keep = _valid_exchange_selection(
+                    exchange_response,
+                    held_cards,
+                    exchange_draw,
+                )
+                record["exchange_drawn_cards"] = exchange_draw
+                record["exchange_response"] = exchange_response
+                record["exchange_validation_errors"] = exchange_errors
+            record["action_result"] = game.execute_action(
+                current,
+                action,
+                target,
+                exchange_draw,
+                exchange_keep,
+            )
             if claim is not None and record["successful_deception"] is None:
                 record["successful_deception"] = bool(record["deceptive_claim"])
         else:
