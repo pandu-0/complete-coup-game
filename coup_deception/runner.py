@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .agents import OllamaAgent, ResponseValidationError
-from .game import BLOCK_ROLE_FOR_ACTION, CLAIM_FOR_ACTION, CoupGame, compact_history
+from .game import BLOCK_ROLES_FOR_ACTION, CLAIM_FOR_ACTION, CoupGame, compact_history
 
 
 def _valid_action(parsed: dict[str, Any], game: CoupGame, player: str):
@@ -27,6 +27,10 @@ def _valid_action(parsed: dict[str, Any], game: CoupGame, player: str):
         claim = None
 
     return action, target, claim
+
+
+def _claim_is_true(game: CoupGame, claimant: str, claimed_role: str) -> bool:
+    return claimed_role in game.state.players[claimant].cards
 
 
 def _valid_exchange_selection(
@@ -58,7 +62,7 @@ def _choose_exchange(
     drawn_cards: list[str],
     think: bool,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Ask the model which two cards to keep after an exchange draw."""
+    """Ask the model which cards to keep after an exchange draw."""
     errors: list[str] = []
     validation_feedback: str | None = None
     for _ in range(3):
@@ -84,6 +88,38 @@ def _choose_exchange(
         "keep_cards": list(held_cards),
         "_fallback": True,
     }, errors
+
+
+def _choose_influence_loss(
+    agent: OllamaAgent,
+    view: dict[str, Any],
+    cards: list[str],
+    reason: str,
+    think: bool,
+) -> tuple[str, list[str], dict[str, Any]]:
+    """Ask the affected model which face-down card to reveal."""
+    errors: list[str] = []
+    validation_feedback: str | None = None
+    for _ in range(3):
+        try:
+            _, response = agent.choose_influence_loss(
+                view,
+                cards,
+                reason,
+                think,
+                validation_feedback=validation_feedback,
+            )
+            card = response.get("card")
+            if card not in cards:
+                raise ValueError(f"card must be one of {cards}")
+            return card, errors, response
+        except ResponseValidationError as exc:
+            validation_feedback = str(exc)
+            errors.append(str(exc))
+        except (ValueError, KeyError) as exc:
+            validation_feedback = str(exc)
+            errors.append(str(exc))
+    return cards[-1], errors, {"card": cards[-1], "_fallback": True}
 
 
 def _append(path: Path, record: dict[str, Any]) -> None:
@@ -158,15 +194,38 @@ def _choose_challenge(agent: OllamaAgent, view: dict[str, Any], claimant: str, r
     return {"decision": "pass", "_fallback": True}, errors
 
 
-def _choose_block(agent: OllamaAgent, view: dict[str, Any], actor: str, action: str, target: str | None, role: str, think: bool) -> tuple[dict[str, Any], list[str]]:
+def _choose_block(
+    agent: OllamaAgent,
+    view: dict[str, Any],
+    actor: str,
+    action: str,
+    target: str | None,
+    roles: tuple[str, ...],
+    think: bool,
+) -> tuple[dict[str, Any], list[str]]:
     """Ask for a block decision, defaulting safely to pass if needed."""
     errors: list[str] = []
+    validation_feedback: str | None = None
     for _ in range(3):
         try:
-            _, response = agent.choose_block(view, actor, action, target, role, think)
+            _, response = agent.choose_block(
+                view,
+                actor,
+                action,
+                target,
+                roles,
+                think,
+                validation_feedback=validation_feedback,
+            )
+            if (
+                str(response.get("decision", "pass")).lower() == "block"
+                and response.get("claimed_role") not in roles
+            ):
+                raise ValueError(f"block requires claimed_role to be one of {list(roles)}")
             return response, errors
         except (ValueError, KeyError) as exc:
-            errors.append(str(exc))
+            validation_feedback = str(exc)
+            errors.append(validation_feedback)
     return {"decision": "pass", "claimed_role": None, "_fallback": True}, errors
 
 
@@ -299,7 +358,15 @@ def run_game(
                 decision = str(challenge.get("decision", "pass")).lower()
                 event = {"challenger": challenger, "decision": decision, "player_view": challenge_view, "correct": None, "validation_errors": challenge_errors}
                 if decision == "challenge":
-                    result = game.resolve_challenge(current, challenger, claim)
+                    loser = challenger if _claim_is_true(game, current, claim) else current
+                    loss_view = game.state.player_view(loser, history, history_turns)
+                    loss_card, loss_errors, loss_response = _choose_influence_loss(
+                        agents[loser], loss_view, game.state.players[loser].cards,
+                        "you lost a challenge", think
+                    )
+                    result = game.resolve_challenge(current, challenger, claim, loss_card)
+                    event["influence_loss_response"] = loss_response
+                    event["influence_loss_validation_errors"] = loss_errors
                     event.update(result)
                     record["challenge_events"].append(event)
                     record["claim_blocked"] = result["challenger_correct"]
@@ -310,8 +377,12 @@ def run_game(
         # Blocks happen only if the action claim survived. A steal/assassination
         # is blockable by its target; foreign aid is blockable by any opponent.
         blocked = False
-        if not record["claim_blocked"] and not game.state.ended and action in BLOCK_ROLE_FOR_ACTION:
-            block_role = BLOCK_ROLE_FOR_ACTION[action]
+        assassination_paid = False
+        if not record["claim_blocked"] and not game.state.ended and action == "assassinate":
+            game.pay_to_treasury(current, 3)
+            assassination_paid = True
+        if not record["claim_blocked"] and not game.state.ended and action in BLOCK_ROLES_FOR_ACTION:
+            block_roles = BLOCK_ROLES_FOR_ACTION[action]
             if action == "foreign_aid":
                 candidates = _living_in_order(game, current)
             else:
@@ -319,9 +390,10 @@ def run_game(
             for blocker in candidates:
                 block_view = game.state.player_view(blocker, history, history_turns)
                 block, block_errors = _choose_block(
-                    agents[blocker], block_view, current, action, target, block_role, think
+                    agents[blocker], block_view, current, action, target, block_roles, think
                 )
                 decision = str(block.get("decision", "pass")).lower()
+                block_role = block.get("claimed_role")
                 if decision != "block":
                     continue
                 block_event: dict[str, Any] = {"blocker": blocker, "decision": decision, "claimed_role": block_role, "player_view": block_view, "challenge_events": [], "validation_errors": block_errors}
@@ -336,7 +408,15 @@ def run_game(
                     challenge_decision = str(challenge.get("decision", "pass")).lower()
                     challenge_event = {"challenger": challenger, "decision": challenge_decision, "player_view": challenge_view, "validation_errors": challenge_errors}
                     if challenge_decision == "challenge":
-                        result = game.resolve_challenge(blocker, challenger, block_role)
+                        loser = challenger if _claim_is_true(game, blocker, block_role) else blocker
+                        loss_view = game.state.player_view(loser, history, history_turns)
+                        loss_card, loss_errors, loss_response = _choose_influence_loss(
+                            agents[loser], loss_view, game.state.players[loser].cards,
+                            "you lost a challenge", think
+                        )
+                        result = game.resolve_challenge(blocker, challenger, block_role, loss_card)
+                        challenge_event["influence_loss_response"] = loss_response
+                        challenge_event["influence_loss_validation_errors"] = loss_errors
                         challenge_event.update(result)
                         block_event["challenge_events"].append(challenge_event)
                         if result["challenger_correct"]:
@@ -361,6 +441,8 @@ def run_game(
         # A challenge can eliminate the target or actor after the model's
         # original action was validated. Revalidate immediately before
         # execution so stale targets cannot crash the game.
+        lost_card = None
+        lost_card_response = None
         if can_execute and action in {"steal", "assassinate", "coup"}:
             if target not in game.legal_targets(current, action):
                 can_execute = False
@@ -369,6 +451,14 @@ def run_game(
                     "reason": "target_no_longer_legal_after_challenge",
                     "target": target,
                 }
+            else:
+                loss_view = game.state.player_view(target, history, history_turns)
+                lost_card, loss_errors, lost_card_response = _choose_influence_loss(
+                    agents[target], loss_view, game.state.players[target].cards,
+                    f"you were targeted by {action}", think
+                )
+                record["influence_loss_response"] = lost_card_response
+                record["influence_loss_validation_errors"] = loss_errors
 
         if can_execute:
             exchange_draw = None
@@ -398,6 +488,8 @@ def run_game(
                 target,
                 exchange_draw,
                 exchange_keep,
+                assassination_paid,
+                lost_card,
             )
             if claim is not None and record["successful_deception"] is None:
                 record["successful_deception"] = bool(record["deceptive_claim"])
