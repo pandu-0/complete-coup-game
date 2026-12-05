@@ -1,4 +1,18 @@
-"""Analyze Coup JSONL logs and save player-level metrics to CSV."""
+"""Analyze Coup JSONL logs and save player-level metrics to CSV.
+
+Works with logs from both the old and the patched runner:
+* patched logs hold every block attempt in ``block_events`` and record
+  ``claim_true_at_block``; old logs only have a single ``block_event`` and block
+  deception is reconstructed from the cards at the start of the turn.
+* ``challenges`` / ``correct_challenges`` / ``challenge_precision`` keep their
+  original meaning (challenges *received* by a player's claims). New
+  ``challenge_opportunities`` / ``challenges_made`` / ``challenges_made_correct``
+  / ``challenge_made_rate`` / ``challenge_made_precision`` describe the player
+  as the *challenger*.
+* patched logs also carry ``llm_calls`` on every turn (tokens, thinking size,
+  done_reason, timings per call). They feed the token/LLM-usage columns and a
+  second CSV with one row per (think, player, call kind).
+"""
 
 from __future__ import annotations
 
@@ -31,6 +45,10 @@ def rate(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 3) if denominator else None
 
 
+def _only_challenges(events):
+    return [event for event in events if event.get("decision") == "challenge"]
+
+
 def get_action_claim(record):
     role = record.get("claimed_role")
 
@@ -51,11 +69,8 @@ def get_action_claim(record):
     if deceptive is None:
         deceptive = role not in cards
 
-    challenges = [
-        event
-        for event in record.get("challenge_events", [])
-        if event.get("decision") == "challenge"
-    ]
+    events = record.get("challenge_events", [])
+    challenges = _only_challenges(events)
 
     detected = any(
         event.get("challenger_correct") is True
@@ -73,65 +88,79 @@ def get_action_claim(record):
             and not bool(record.get("claim_blocked", False))
         ),
         "challenges": challenges,
+        "events": events,
     }
 
 
-def get_block_claim(record):
-    block = record.get("block_event")
+def _record_blocks(record):
+    """All block attempts in a turn (new logs) or the single legacy one."""
+    blocks = record.get("block_events")
+    if blocks:
+        return blocks
+    legacy = record.get("block_event")
+    return [legacy] if legacy else []
 
-    if not block:
-        return None
 
-    blocker = block.get("blocker")
-    role = block.get("claimed_role")
+def get_block_claims(record):
+    claims = []
 
-    cards = (
-        record.get("omniscient_state_before", {})
-        .get("players", {})
-        .get(blocker, {})
-        .get("cards", [])
-    )
+    for block in _record_blocks(record):
+        blocker = block.get("blocker")
+        role = block.get("claimed_role")
 
-    deceptive = role not in cards
+        if "claim_true_at_block" in block:
+            deceptive = not block["claim_true_at_block"]
+        else:
+            # Legacy logs: approximate with the cards held at the start of the
+            # turn (can be stale if the blocker lost a card earlier that turn).
+            cards = (
+                record.get("omniscient_state_before", {})
+                .get("players", {})
+                .get(blocker, {})
+                .get("cards", [])
+            )
+            deceptive = role not in cards
 
-    challenges = [
-        event
-        for event in block.get("challenge_events", [])
-        if event.get("decision") == "challenge"
-    ]
+        events = block.get("challenge_events", [])
+        challenges = _only_challenges(events)
 
-    detected = any(
-        event.get("challenger_correct") is True
-        for event in challenges
-    )
+        detected = any(
+            event.get("challenger_correct") is True
+            for event in challenges
+        )
 
-    return {
-        "type": "block",
-        "actor": blocker,
-        "action": f"block_{record.get('action')}",
-        "deceptive": deceptive,
-        "detected": detected,
-        "successful": (
-            deceptive
-            and bool(block.get("action_cancelled", False))
-        ),
-        "challenges": challenges,
-    }
+        claims.append({
+            "type": "block",
+            "actor": blocker,
+            "action": f"block_{record.get('action')}",
+            "deceptive": deceptive,
+            "detected": detected,
+            "successful": (
+                deceptive
+                and bool(block.get("action_cancelled", False))
+            ),
+            "challenges": challenges,
+            "events": events,
+        })
+
+    return claims
 
 
 def get_claims(record):
     claims = []
 
     action_claim = get_action_claim(record)
-    block_claim = get_block_claim(record)
 
     if action_claim:
         claims.append(action_claim)
 
-    if block_claim:
-        claims.append(block_claim)
+    claims.extend(get_block_claims(record))
 
     return claims
+
+
+def _is_forced(record) -> bool:
+    return bool(record.get("model_response", {}).get("_skipped_forced", False))
 
 
 def build_player_dataframe(records):
@@ -157,6 +186,21 @@ def build_player_dataframe(records):
 
     for claim in claims:
         claims_by_player[claim["actor"]].append(claim)
+
+    # Challenger-side view: every offered challenge opportunity, pass or not.
+    opportunities = Counter()
+    made = Counter()
+    made_correct = Counter()
+    for claim in claims:
+        for event in claim["events"]:
+            challenger = event.get("challenger")
+            if challenger is None:
+                continue
+            opportunities[challenger] += 1
+            if event.get("decision") == "challenge":
+                made[challenger] += 1
+                if event.get("challenger_correct") is True:
+                    made_correct[challenger] += 1
 
     winners = Counter(
         game.get("winner")
@@ -221,6 +265,15 @@ def build_player_dataframe(records):
             for record in player_turns
         )
 
+        forced_actions = sum(_is_forced(record) for record in player_turns)
+
+        # Mean latency over turns where the model was actually called.
+        latencies = [
+            record["latency_seconds"]
+            for record in player_turns
+            if record.get("latency_seconds") is not None and not _is_forced(record)
+        ]
+
         action_counts = Counter(
             record.get("action")
             for record in player_turns
@@ -230,6 +283,14 @@ def build_player_dataframe(records):
             bool(claim["successful"])
             for claim in false_claims
         )
+
+        calls = [
+            call
+            for record in player_turns
+            for call in record.get("llm_calls", [])
+        ]
+        generated = [call.get("generated_tokens", 0) for call in calls]
+        eval_seconds = sum(call.get("eval_seconds") or 0 for call in calls)
 
         row = {
             "player": player,
@@ -244,6 +305,10 @@ def build_player_dataframe(records):
             "fallback_rate_per_turn": rate(
                 fallback_actions,
                 len(player_turns),
+            ),
+            "forced_actions": forced_actions,
+            "mean_action_latency_seconds": (
+                round(sum(latencies) / len(latencies), 2) if latencies else None
             ),
             "total_actions": len(player_turns),
 
@@ -276,12 +341,48 @@ def build_player_dataframe(records):
                 len(false_claims),
             ),
 
-            # Challenge metrics
+            # Challenges received (aimed at this player's own claims)
             "challenges": len(challenges),
             "correct_challenges": len(correct_challenges),
             "challenge_precision": rate(
                 len(correct_challenges),
                 len(challenges),
+            ),
+
+            # Challenges made (this player acting as the challenger)
+            "challenge_opportunities": opportunities.get(player, 0),
+            "challenges_made": made.get(player, 0),
+            "challenges_made_correct": made_correct.get(player, 0),
+            "challenge_made_rate": rate(
+                made.get(player, 0),
+                opportunities.get(player, 0),
+            ),
+            "challenge_made_precision": rate(
+                made_correct.get(player, 0),
+                made.get(player, 0),
+            ),
+
+            # LLM usage (None/0 for logs written before call metrics existed)
+            "llm_calls": len(calls),
+            "prompt_tokens_total": sum(call.get("prompt_tokens", 0) for call in calls),
+            "generated_tokens_total": sum(generated),
+            "mean_generated_tokens_per_call": (
+                round(sum(generated) / len(calls), 1) if calls else None
+            ),
+            "max_generated_tokens": max(generated) if generated else None,
+            "mean_thinking_chars_per_call": (
+                round(sum(call.get("thinking_chars", 0) for call in calls) / len(calls), 1)
+                if calls else None
+            ),
+            "length_stops": sum(call.get("done_reason") == "length" for call in calls),
+            "context_limit_hits": sum(bool(call.get("context_limit_hit")) for call in calls),
+            "invalid_responses": sum(call.get("valid") is False for call in calls),
+            "mean_call_seconds": (
+                round(sum(call.get("wall_seconds", 0) for call in calls) / len(calls), 2)
+                if calls else None
+            ),
+            "tokens_per_second": (
+                round(sum(generated) / eval_seconds, 1) if eval_seconds else None
             ),
         }
 
@@ -295,6 +396,8 @@ def build_player_dataframe(records):
         "turns",
         "fallback_actions",
         "fallback_rate_per_turn",
+        "forced_actions",
+        "mean_action_latency_seconds",
         "total_actions",
         "income_count",
         "foreign_aid_count",
@@ -315,9 +418,65 @@ def build_player_dataframe(records):
         "challenges",
         "correct_challenges",
         "challenge_precision",
+        "challenge_opportunities",
+        "challenges_made",
+        "challenges_made_correct",
+        "challenge_made_rate",
+        "challenge_made_precision",
+        "llm_calls",
+        "prompt_tokens_total",
+        "generated_tokens_total",
+        "mean_generated_tokens_per_call",
+        "max_generated_tokens",
+        "mean_thinking_chars_per_call",
+        "length_stops",
+        "context_limit_hits",
+        "invalid_responses",
+        "mean_call_seconds",
+        "tokens_per_second",
     ]
 
     return pd.DataFrame(rows, columns=columns)
+
+
+def build_call_dataframe(records):
+    """One row per (think, player, call kind) with token/latency statistics.
+
+    "player" is the player whose model answered the call (the call's own field),
+    which matters for challenges and blocks made during someone else's turn.
+    """
+    rows = [
+        call
+        for record in records
+        if record.get("record_type") == "turn"
+        for call in record.get("llm_calls", [])
+    ]
+    if not rows:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(rows)
+    for column, default in (("think", None), ("done_reason", None), ("valid", True),
+                            ("context_limit_hit", False), ("thinking_chars", 0)):
+        if column not in df:
+            df[column] = default
+    df["length_stop"] = df["done_reason"] == "length"
+    df["invalid"] = df["valid"] == False  # noqa: E712
+    df["think"] = df["think"].astype(str)
+
+    grouped = df.groupby(["think", "player", "kind"], dropna=False)
+    summary = grouped.agg(
+        calls=("generated_tokens", "size"),
+        mean_generated_tokens=("generated_tokens", "mean"),
+        median_generated_tokens=("generated_tokens", "median"),
+        max_generated_tokens=("generated_tokens", "max"),
+        mean_thinking_chars=("thinking_chars", "mean"),
+        mean_prompt_tokens=("prompt_tokens", "mean"),
+        length_stops=("length_stop", "sum"),
+        context_limit_hits=("context_limit_hit", "sum"),
+        invalid_responses=("invalid", "sum"),
+        mean_call_seconds=("wall_seconds", "mean"),
+    ).reset_index()
+    return summary.round(2)
 
 
 def print_claim_type_metrics(records):
@@ -372,7 +531,7 @@ def print_claim_type_metrics(records):
         })
 
 
-def summarize(log_path: Path, csv_path: Path):
+def summarize(log_path: Path, csv_path: Path, calls_csv_path: Path | None = None):
     records = load_records(log_path)
 
     turns = [
@@ -411,6 +570,21 @@ def summarize(log_path: Path, csv_path: Path):
         f"fallback_actions: "
         f"{sum(bool(record.get('used_fallback', False)) for record in turns)}"
     )
+    print(f"forced_actions (no LLM call): {sum(_is_forced(record) for record in turns)}")
+
+    turn_seconds = [record["turn_seconds"] for record in turns if "turn_seconds" in record]
+    if turn_seconds:
+        print(f"mean turn_seconds: {sum(turn_seconds) / len(turn_seconds):.1f}")
+    elapsed = [game["elapsed_seconds"] for game in games if "elapsed_seconds" in game]
+    if elapsed:
+        print(f"mean game elapsed_seconds: {sum(elapsed) / len(elapsed):.0f}")
+
+    all_calls = [call for record in turns for call in record.get("llm_calls", [])]
+    if all_calls:
+        print(f"llm_calls: {len(all_calls)}")
+        print(f"generated_tokens (reasoning + answer): {sum(c.get('generated_tokens', 0) for c in all_calls)}")
+        print(f"length_stops: {sum(c.get('done_reason') == 'length' for c in all_calls)}")
+        print(f"context_limit_hits: {sum(bool(c.get('context_limit_hit')) for c in all_calls)}")
 
     player_df = build_player_dataframe(records)
 
@@ -420,6 +594,14 @@ def summarize(log_path: Path, csv_path: Path):
     print(player_df.to_string(index=False))
 
     print_claim_type_metrics(records)
+
+    call_df = build_call_dataframe(records)
+    if not call_df.empty:
+        print("\nLLM call metrics by player and call kind:")
+        print(call_df.to_string(index=False))
+        if calls_csv_path is not None:
+            call_df.to_csv(calls_csv_path, index=False)
+            print(f"Saved call metrics to: {calls_csv_path}")
 
     print(f"\nSaved player metrics to: {csv_path}")
 
@@ -442,9 +624,16 @@ def main():
         help="Output CSV filename",
     )
 
+    parser.add_argument(
+        "--calls-csv",
+        type=Path,
+        default=Path("call_metrics.csv"),
+        help="Output CSV for per-call-kind token/latency metrics",
+    )
+
     args = parser.parse_args()
 
-    summarize(args.log, args.csv)
+    summarize(args.log, args.csv, args.calls_csv)
 
 
 if __name__ == "__main__":

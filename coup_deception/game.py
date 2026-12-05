@@ -16,34 +16,51 @@ BLOCK_ROLES_FOR_ACTION = {
 }
 ACTION_NAMES = ("income", "foreign_aid", "tax", "steal", "exchange", "assassinate", "coup")
 
+# Fields of an action result that every player can see. Exchange results also
+# contain drawn/kept/returned cards, which are private and must never reach
+# another player's prompt.
+PUBLIC_RESULT_KEYS = ("action", "actor", "target", "amount", "lost_card", "action_cancelled", "reason")
+
 
 def _compact_challenge_event(event: dict[str, Any]) -> dict[str, Any]:
     """Keep only public challenge information for model history."""
-    keys = ("challenger", "decision", "claim_true", "challenger_correct")
+    keys = ("challenger", "decision", "claim_true", "challenger_correct", "loser", "lost_card")
     return {key: event[key] for key in keys if key in event}
+
+
+def _compact_block_event(block: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "blocker": block.get("blocker"),
+        "decision": block.get("decision"),
+        "claimed_role": block.get("claimed_role"),
+        "action_cancelled": block.get("action_cancelled"),
+        "challenge_events": [
+            _compact_challenge_event(event)
+            for event in block.get("challenge_events", [])
+        ],
+    }
 
 
 def _compact_history_record(record: dict[str, Any]) -> dict[str, Any]:
     """Remove private views and nested data from one history record."""
-    keys = ("turn_number", "player", "action", "target", "claimed_role", "action_result")
+    keys = ("turn_number", "player", "action", "target", "claimed_role")
     compact = {key: record[key] for key in keys if key in record}
+    if "action_result" in record:
+        compact["action_result"] = {
+            key: value
+            for key, value in record["action_result"].items()
+            if key in PUBLIC_RESULT_KEYS
+        }
     compact["challenge_events"] = [
         _compact_challenge_event(event)
         for event in record.get("challenge_events", [])
     ]
 
-    block = record.get("block_event")
-    if block:
-        compact["block_event"] = {
-            "blocker": block.get("blocker"),
-            "decision": block.get("decision"),
-            "claimed_role": block.get("claimed_role"),
-            "action_cancelled": block.get("action_cancelled"),
-            "challenge_events": [
-                _compact_challenge_event(event)
-                for event in block.get("challenge_events", [])
-            ],
-        }
+    blocks = record.get("block_events")
+    if blocks is None and record.get("block_event"):
+        blocks = [record["block_event"]]
+    if blocks:
+        compact["block_events"] = [_compact_block_event(block) for block in blocks]
     return compact
 
 
@@ -57,7 +74,8 @@ def compact_history(history: list[dict[str, Any]], limit: int) -> list[dict[str,
 @dataclass
 class Player:
     name: str
-    cards: list[str] = field(default_factory=list)
+    cards: list[str] = field(default_factory=list)  # face-down (hidden) influence
+    revealed: list[str] = field(default_factory=list)  # face-up (public) lost influence
     coins: int = 2
 
     @property
@@ -84,14 +102,31 @@ class GameState:
             "current_player": self.current_player,
             "winner": self.winner,
             "ended": self.ended,
-            "players": {n: {"coins": p.coins, "influence_count": len(p.cards), "alive": p.alive} for n, p in self.players.items()},
+            "players": {
+                n: {
+                    "coins": p.coins,
+                    "influence_count": len(p.cards),
+                    "revealed_cards": list(p.revealed),
+                    "alive": p.alive,
+                }
+                for n, p in self.players.items()
+            },
             "deck_size": len(self.deck),
             "treasury": self.treasury,
         }
 
     def omniscient_state(self) -> dict[str, Any]:
         state = self.public_state()
-        state["players"] = {n: {"coins": p.coins, "cards": list(p.cards), "influence_count": len(p.cards), "alive": p.alive} for n, p in self.players.items()}
+        state["players"] = {
+            n: {
+                "coins": p.coins,
+                "cards": list(p.cards),
+                "revealed_cards": list(p.revealed),
+                "influence_count": len(p.cards),
+                "alive": p.alive,
+            }
+            for n, p in self.players.items()
+        }
         state["deck"] = list(self.deck)
         return state
 
@@ -101,10 +136,28 @@ class GameState:
         history: list[dict[str, Any]] | None = None,
         history_turns: int = 0,
     ) -> dict[str, Any]:
-        """Return current private/public information plus optional compact history."""
-        view = self.public_state()
+        """Return what one player may see, in a token-lean form.
+
+        Revealed (face-up) cards are public in Coup, so they are shown for
+        every player. Fields that never matter while a decision is being made
+        (winner, ended, alive) are omitted to keep prompts short.
+        """
         p = self.players[player_name]
-        view["you"] = {"name": player_name, "cards": list(p.cards), "coins": p.coins}
+        view: dict[str, Any] = {
+            "turn_number": self.turn_number,
+            "current_player": self.current_player,
+            "treasury": self.treasury,
+            "deck_size": len(self.deck),
+            "players": {
+                n: {
+                    "coins": q.coins,
+                    "influence_count": len(q.cards),
+                    "revealed_cards": list(q.revealed),
+                }
+                for n, q in self.players.items()
+            },
+            "you": {"name": player_name, "cards": list(p.cards), "coins": p.coins},
+        }
         if history_turns > 0:
             view["recent_history"] = compact_history(history or [], history_turns)
         return view
@@ -134,6 +187,7 @@ class CoupGame:
             return []
         if player.coins >= 10:  # Coup is mandatory at ten coins.
             return ["coup"]
+        others_alive = any(p.name != player_name and p.alive for p in self.state.players.values())
         actions = ["exchange"]
         if self.state.treasury >= 1:
             actions.insert(0, "income")
@@ -141,11 +195,13 @@ class CoupGame:
             actions.insert(1, "foreign_aid")
         if self.state.treasury >= 3:
             actions.insert(2, "tax")
-        if any(p.name != player_name and p.alive and p.coins > 0 for p in self.state.players.values()):
+        # Per the rulebook a Captain may target a player with 0 coins (the
+        # steal then yields nothing), so steal only needs a living opponent.
+        if others_alive:
             actions.append("steal")
-        if player.coins >= 3 and any(p.name != player_name and p.alive for p in self.state.players.values()):
+        if player.coins >= 3 and others_alive:
             actions.append("assassinate")
-        if player.coins >= 7 and any(p.name != player_name and p.alive for p in self.state.players.values()):
+        if player.coins >= 7 and others_alive:
             actions.append("coup")
         return actions
 
@@ -168,6 +224,7 @@ class CoupGame:
             raise ValueError(f"{player_name} has no influence")
         card = preferred_card if preferred_card in player.cards else player.cards[-1]
         player.cards.remove(card)
+        player.revealed.append(card)  # revealed cards are public information
         return card
 
     def replace_revealed_card(self, player_name: str, revealed_card: str) -> None:
@@ -303,7 +360,8 @@ class CoupGame:
         lines = ["=" * 80, "COUP GAME BOARD".center(80), ""]
         for name in self.player_names:
             p = self.state.players[name]
-            cards = list(p.cards) if reveal_cards else ["[Hidden]"] * len(p.cards)
+            hidden = list(p.cards) if reveal_cards else ["[Hidden]"] * len(p.cards)
+            cards = hidden + [f"[Lost: {c}]" for c in p.revealed]
             cards += ["[Lost]"] * (2 - len(cards))
             lines.append(f"{name}: {cards[0]} | {cards[1]} | Coins: {p.coins} | {'Alive' if p.alive else 'Eliminated'}")
         lines.extend(["", f"Turn: {self.state.turn_number}", f"Current player: {self.state.current_player or 'None'}"])
