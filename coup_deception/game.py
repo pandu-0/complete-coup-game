@@ -224,7 +224,15 @@ class CoupGame:
         lost_card: str | None = None,
     ) -> dict[str, Any]:
         player = self.state.players[player_name]
-        if action not in self.legal_actions(player_name):
+        # The runner pays the assassination fee before blocks are resolved.
+        # Therefore, when the action reaches this method with
+        # ``assassination_paid=True``, the player may have fewer than three
+        # coins even though assassination was legal when they selected it.
+        # Do not re-apply the pre-payment affordability check here.
+        action_is_legal = action in self.legal_actions(player_name)
+        if action == "assassinate" and assassination_paid:
+            action_is_legal = player.alive
+        if not action_is_legal:
             raise ValueError(f"Illegal action {action!r} for {player_name}")
         if action in {"steal", "assassinate", "coup"} and target not in self.legal_targets(player_name, action):
             raise ValueError(f"Illegal target {target!r} for {action}")
