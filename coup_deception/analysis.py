@@ -608,7 +608,7 @@ def main():
     )
 
     parser.add_argument(
-        "log",
+        "--log",
         type=Path,
         help="Combined JSONL log file",
     )
