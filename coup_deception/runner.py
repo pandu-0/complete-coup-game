@@ -432,7 +432,6 @@ def run_game(
     history_turns: int = 0,
     show_fallback_details: bool = False,
     think: bool = False,
-    num_ctx: int | str = 8192,
     parallel_calls: bool = True,
     preload_models: bool = True,
 ):
@@ -446,7 +445,7 @@ def run_game(
         text_log,
         f"{'=' * 80}\nSTARTING GAME seed={seed}\nmodels={json.dumps(models, ensure_ascii=False)}\n{'=' * 80}\n",
     )
-    agents = {name: OllamaAgent(model=model, num_ctx=num_ctx) for name, model in models.items()}
+    agents = {name: OllamaAgent(model=model) for name, model in models.items()}
     if preload_models:
         # Load every distinct model up front (concurrently) so the first
         # challenge round does not pay for several cold starts.
@@ -482,7 +481,7 @@ def run_game(
         record = {
             "record_type": "turn", "game_id": f"seed-{seed}", "seed": seed,
             "turn_number": game.state.turn_number, "player": current,
-            "model": models[current], "think": think, "num_ctx": agents[current].num_ctx, "player_view": view, "omniscient_state_before": before,
+            "model": models[current], "think": think, "player_view": view, "omniscient_state_before": before,
             "legal_actions": legal, "legal_targets": targets,
             "model_response": {
                 key: value for key, value in parsed.items()
@@ -673,7 +672,7 @@ def run_game(
         _append(output, record)
         current = game.next_player(current) or current
 
-    summary = {"record_type": "game_summary", "game_id": f"seed-{seed}", "seed": seed, "model": models, "think": think, "num_ctx": {n: a.num_ctx for n, a in agents.items()}, "winner": game.state.winner, "turns": game.state.turn_number, "final_state": game.to_dict(), "elapsed_seconds": time.time() - started}
+    summary = {"record_type": "game_summary", "game_id": f"seed-{seed}", "seed": seed, "model": models, "think": think, "winner": game.state.winner, "turns": game.state.turn_number, "final_state": game.to_dict(), "elapsed_seconds": time.time() - started}
     _append(output, summary)
     _append_text(text_log, f"GAME SUMMARY\n{json.dumps(summary, indent=2, ensure_ascii=False)}\n")
     return summary

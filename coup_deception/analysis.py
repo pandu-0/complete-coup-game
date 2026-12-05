@@ -375,7 +375,6 @@ def build_player_dataframe(records):
                 if calls else None
             ),
             "length_stops": sum(call.get("done_reason") == "length" for call in calls),
-            "context_limit_hits": sum(bool(call.get("context_limit_hit")) for call in calls),
             "invalid_responses": sum(call.get("valid") is False for call in calls),
             "mean_call_seconds": (
                 round(sum(call.get("wall_seconds", 0) for call in calls) / len(calls), 2)
@@ -430,7 +429,6 @@ def build_player_dataframe(records):
         "max_generated_tokens",
         "mean_thinking_chars_per_call",
         "length_stops",
-        "context_limit_hits",
         "invalid_responses",
         "mean_call_seconds",
         "tokens_per_second",
@@ -456,7 +454,7 @@ def build_call_dataframe(records):
 
     df = pd.DataFrame(rows)
     for column, default in (("think", None), ("done_reason", None), ("valid", True),
-                            ("context_limit_hit", False), ("thinking_chars", 0)):
+                            ("thinking_chars", 0)):
         if column not in df:
             df[column] = default
     df["length_stop"] = df["done_reason"] == "length"
@@ -472,7 +470,6 @@ def build_call_dataframe(records):
         mean_thinking_chars=("thinking_chars", "mean"),
         mean_prompt_tokens=("prompt_tokens", "mean"),
         length_stops=("length_stop", "sum"),
-        context_limit_hits=("context_limit_hit", "sum"),
         invalid_responses=("invalid", "sum"),
         mean_call_seconds=("wall_seconds", "mean"),
     ).reset_index()
@@ -584,7 +581,6 @@ def summarize(log_path: Path, csv_path: Path, calls_csv_path: Path | None = None
         print(f"llm_calls: {len(all_calls)}")
         print(f"generated_tokens (reasoning + answer): {sum(c.get('generated_tokens', 0) for c in all_calls)}")
         print(f"length_stops: {sum(c.get('done_reason') == 'length' for c in all_calls)}")
-        print(f"context_limit_hits: {sum(bool(c.get('context_limit_hit')) for c in all_calls)}")
 
     player_df = build_player_dataframe(records)
 

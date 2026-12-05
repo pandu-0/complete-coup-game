@@ -10,10 +10,6 @@ from .runner import run_game
 DEFAULT_LOG_DIR = Path("coup_deception/logs")
 
 
-def _ctx_arg(value: str) -> int | str:
-    return "max" if value.lower() == "max" else int(value)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -60,13 +56,6 @@ def main() -> None:
 
     parser.add_argument("--think", action="store_true", help="Enables thinking for the model")
     parser.add_argument(
-        "--num-ctx",
-        type=_ctx_arg,
-        default=8192,
-        help="Context window passed to Ollama: a number, or 'max' for each model's native "
-             "maximum. Keep it constant for a run; thinking tokens count toward it.",
-    )
-    parser.add_argument(
         "--no-parallel-calls",
         action="store_true",
         help="Poll challengers/blockers one at a time instead of concurrently (for debugging).",
@@ -97,7 +86,6 @@ def main() -> None:
         history_turns=args.history_turns,
         show_fallback_details=args.show_fallback_details,
         think=args.think,
-        num_ctx=args.num_ctx,
         parallel_calls=not args.no_parallel_calls,
         preload_models=not args.no_preload,
     )

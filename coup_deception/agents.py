@@ -102,35 +102,15 @@ class ResponseValidationError(ValueError):
 class OllamaAgent:
     model: str = "gemma3:4b"
     temperature: float = 0.0
-    # num_ctx must stay constant across calls (a change forces Ollama to reload
-    # the model). Thinking tokens count toward the context. Pass "max" to use
-    # the model's native context length, so thinking is never cut off early.
-    num_ctx: int | str = 8192
     keep_alive: str = "30m"
 
     def __post_init__(self) -> None:
         try:
-            from ollama import chat, show
+            from ollama import chat
         except ImportError as exc:
             raise RuntimeError("Install Ollama's Python client with: pip install ollama") from exc
         self._chat = chat
-        self._show = show
         self._call_log: list[dict[str, Any]] = []
-        if self.num_ctx == "max":
-            self.num_ctx = self._native_context()
-
-    def _native_context(self, fallback: int = 32768) -> int:
-        """Native context length of the model, read from Ollama's model info."""
-        try:
-            info = self._show(self.model)
-            model_info = info["modelinfo"] if isinstance(info, dict) else info.modelinfo
-            for key, value in dict(model_info).items():
-                if str(key).endswith(".context_length"):
-                    return int(value)
-        except Exception as exc:
-            print(f"warning: could not read context length of {self.model}: {exc}", file=sys.stderr)
-        print(f"warning: using fallback num_ctx={fallback} for {self.model}", file=sys.stderr)
-        return fallback
 
     def drain_metrics(self) -> list[dict[str, Any]]:
         """Return and clear the per-call metrics collected since the last drain."""
@@ -142,8 +122,8 @@ class OllamaAgent:
 
         ``generated_tokens`` (Ollama's eval_count) covers reasoning AND answer
         tokens. ``prompt_tokens`` counts only tokens evaluated for this call, so
-        it can be small when Ollama reused its prompt cache; a ``done_reason`` of
-        "length" is the definitive sign that generation ran out of room.
+        it can be small when Ollama reused its prompt cache. A ``done_reason`` of
+        "length" is the sign that generation ran out of room.
         """
         prompt_tokens = int(_field(response, "prompt_eval_count", 0) or 0)
         generated = int(_field(response, "eval_count", 0) or 0)
@@ -164,8 +144,6 @@ class OllamaAgent:
             "thinking_chars": len(thinking),
             "content_chars": len(content or ""),
             "context_used": context_used,
-            "num_ctx": self.num_ctx,
-            "context_limit_hit": context_used >= self.num_ctx,
             "wall_seconds": round(wall_seconds, 3),
             "load_seconds": seconds("load_duration"),
             "eval_seconds": seconds("eval_duration"),
@@ -178,7 +156,6 @@ class OllamaAgent:
                 model=self.model,
                 messages=[],
                 keep_alive=self.keep_alive,
-                options={"num_ctx": self.num_ctx},
             )
         except Exception as exc:  # warm-up must never break a run
             print(f"warning: could not pre-load {self.model}: {exc}", file=sys.stderr)
@@ -202,7 +179,7 @@ class OllamaAgent:
             think=think_mode,
             # num_predict=-1 means no cap on generated tokens (reasoning + answer),
             # overriding any cap a model's own settings might define.
-            options={"temperature": self.temperature, "num_ctx": self.num_ctx, "num_predict": -1},
+            options={"temperature": self.temperature, "num_predict": -1},
             keep_alive=self.keep_alive,
         )
         wall_seconds = time.time() - started
